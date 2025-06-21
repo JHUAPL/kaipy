@@ -14,8 +14,7 @@ import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 import cmasher as cmr
 import tqdm
-from functools import partial
-from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import Pool, cpu_count
 
 # Import project-specific modules.
 import kaipy.kaiTools as kt
@@ -310,17 +309,12 @@ def makeSuperPlot(raiI, config):
     os.makedirs(config['vidOut'], exist_ok=True)
     frame_indices = list(range(config['nStart'], config['nPlt'], config['nStride']))
     frame_pairs = list(enumerate(frame_indices))
+    nCPU = config.get("nCPU", cpu_count()*2)
 
-    # Pass only necessary lightweight args
-    worker = partial(
-        plot_frame,
-        raiI=raiI,
-        config=config
-    )
-    nCPU = config.get("nCPU", os.cpu_count() or 8)
+    args_list = [((idx, frame_idx), raiI, config) for idx, frame_idx in frame_pairs]
 
-    with ProcessPoolExecutor(max_workers=nCPU) as executor:
-        list(tqdm.tqdm(executor.map(worker, frame_pairs), total=len(frame_pairs)))
+    with Pool(processes=nCPU) as pool:
+        list(tqdm.tqdm(pool.starmap(plot_frame, args_list), total=len(args_list)))
 
 def main():
     """Main function to run the script."""

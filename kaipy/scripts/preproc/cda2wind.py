@@ -179,7 +179,7 @@ def main():
     kpDef = args.kp
     inSafeMode = args.safe
 
-    if (obs == 'OMNIW' and args.fn is None): raise Exception('Error: OMNIW requires -fn to specify a WIND file')
+    #if (obs == 'OMNIW' and args.fn is None): raise Exception('Error: OMNIW requires -fn to specify a WIND file')
 
     t0Str = args.t0
     t1Str = args.t1
@@ -347,8 +347,11 @@ def main():
 
         print("Working with OMNIW algorithm")
         # Read the solar wind data into 'sw' object and interpolate over the bad data.
-        sw = eval('kaipy.solarWind.'+fileType+'.'+fileType2)(filename)
-        filename = 'OMNIW_'+filename
+        sw = eval('kaipy.solarWind.'+fileType+'.'+fileType2)(filename,t0,t1)
+        if filename is None:
+            filename = 'OMNIW'
+        else:
+            filename = 'OMNIW_'+filename
 
     elif (obs == 'DSCOVRNC'):
         fileType = 'SWPC'
