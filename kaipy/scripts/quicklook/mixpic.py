@@ -3,8 +3,6 @@
 
 """Create north and south REMIX plots.
 
-Create north and south REMIX plots.
-
 Author
 ------
 Kareem Sorathia (kareem.sorathia@jhuapl.edu)
@@ -38,15 +36,16 @@ import os
 
 # Import supplemental modules.
 from astropy.time import Time
-# import numpy as np
 import matplotlib as mpl
 import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 import numpy as np
 import h5py as h5
+import tqdm
 from alive_progress import alive_it
 from multiprocessing import Pool
 from psutil import cpu_count
+import concurrent.futures
 
 # Import project-specific modules.
 import kaipy.cdaweb_utils as cdaweb_utils
@@ -176,7 +175,7 @@ def makePlot(i, remixFile, nStp, args, varDict):
     #foundT = T[idxStp]
     if debug:
         print("foundT = %s" % foundT)
-    print('Found time:', Time(foundT, format='mjd').iso)
+    #print('Found time:', Time(foundT, format='mjd').iso)
     utS = ktools.MJD2UT(foundT)
     if debug:
         print("utS = %s" % utS)
@@ -296,7 +295,7 @@ def makePlot(i, remixFile, nStp, args, varDict):
         # Save to file
         kv.savePic(outPath, dpiQ=300)
 
-        #plt.close(fig)
+    plt.close(fig)
 
 def main():
     """Plot remix data, either a single time step or as a movie"""
@@ -409,13 +408,15 @@ def main():
                 'outDir': outDir
             }
             # Make list of parallel arguments
-            ag = ((i,remixFile,nStp, args, varDict) for i, nStp in enumerate(sIds) )
-            # Check we're not exceeding cpu_count on computer
-            ncpus = min(int(ncpus),cpu_count(logical=False))
-            print('Doing multithreading on ',ncpus,' threads')
-            # Do parallel job
-            with Pool(processes=ncpus) as pl:
-                pl.starmap(makePlot,ag)
+
+            ag = [(i, remixFile, nStp, args, varDict) for i, nStp in enumerate(sIds)]
+            ncpus = min(int(ncpus), cpu_count(logical=False) * 2)
+            print('Doing multithreading on', ncpus, 'threads')
+            with concurrent.futures.ProcessPoolExecutor(max_workers=ncpus) as executor:
+                futures = [executor.submit(makePlot, *args_tuple) for args_tuple in ag]
+                for _ in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
+                    pass
+
             print("Done making all the images. Go to mixVid folder")
 
 if __name__ == "__main__":
