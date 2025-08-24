@@ -90,63 +90,67 @@ def create_command_line_parser():
     )
     parser.add_argument(
         "--debug", action="store_true", default=False,
-        help="Print debugging output (default: %(default)s)."
+        help="Print debugging output (default: %%(default)s)."
     )
     parser.add_argument(
         "-id", type=str, metavar="runid", default=default_runid,
-        help="Run ID of data (default: %(default)s)"
+        help="Run ID of data (default: %%(default)s)"
     )
     parser.add_argument(
         "-n", type=int, metavar="step", default=default_step,
-        help="Time slice to plot (default: %(default)s)"
+        help="Time slice to plot (default: %%(default)s)"
     )
     parser.add_argument(
         '-nflux', action='store_true', default=False,
-        help="Show number flux instead of energy flux (default: %(default)s)"
+        help="Show number flux instead of energy flux (default: %%(default)s)"
     )
     parser.add_argument(
         '-print', action='store_true', default=False,
-        help="Print list of all steps and time labels, then exit (default: %(default)s)"
+        help="Print list of all steps and time labels, then exit (default: %%(default)s)"
     )
     parser.add_argument(
         "--spacecraft", type=str, metavar="spacecraft", default=None,
-        help="Names of spacecraft to plot magnetic footprints, separated by commas (default: %(default)s)"
+        help="Names of spacecraft to plot magnetic footprints, separated by commas (default: %%(default)s)"
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", default=False,
-        help="Print verbose output (default: %(default)s)."
+        help="Print verbose output (default: %%(default)s)."
     )
     parser.add_argument(
         '-GTYPE', action='store_true', default=False,
-        help="Show RCM grid type in the eflx plot (default: %(default)s)"
+        help="Show RCM grid type in the eflx plot (default: %%(default)s)"
     )
     parser.add_argument(
         '--nPP', type=float, metavar="nPP", default=0,
-        help="Plasmasphere density contour to show (default: %(default)/cc not shown)"
+        help="Plasmasphere density contour to show (default: %%(default)/cc not shown)"
     )
     parser.add_argument(
         '-MNDF', action='store_true', default=False,
-        help="Show mono-diffuse eflx/nflx in linear/log green/blue colormap (default: %(default)s)"
+        help="Show mono-diffuse eflx/nflx in linear/log green/blue colormap (default: %%(default)s)"
     )
     parser.add_argument(
         '-vid', action='store_true', default=False,
-        help="Make a video and store in mixVid directory (default: %(default)s)"
+        help="Make a video and store in mixVid directory (default: %%(default)s)"
     )
     parser.add_argument(
         '-overwrite', action='store_true', default=False,
-        help="Overwrite existing vid files (default: %(default)s)"
+        help="Overwrite existing vid files (default: %%(default)s)"
     )
     parser.add_argument(
         '--ncpus', type=int, metavar="ncpus", default=1,
-        help="Number of threads to use with --vid (default: %(default)s)"
+        help="Number of threads to use with --vid (default: %%(default)s)"
     )
     parser.add_argument(
         '-nohash', action='store_true', default=False,
-        help="Don't display branch/hash info (default: %(default)s)"
+        help="Don't display branch/hash info (default: %%(default)s)"
     )
     parser.add_argument(
         '--coord', type=str, metavar="coord", default=default_coord,
-        help="Coordinate system to use (default: %(default)s)"
+        help="Coordinate system to use (default: %%(default)s)"
+    )
+    parser.add_argument(
+        '--precip', action='store_true', default=False,
+        help="Plot precipitation parameters (default: %%(default)s)"
     )
     return parser
 
@@ -165,6 +169,7 @@ def makePlot(i, remixFile, nStp, args, varDict):
     do_overwrite = args.overwrite
     do_hash = not args.nohash
     ncpus = args.ncpus
+    precip = args.precip
 
     # Extract missing variables from varDict
     branch = varDict.get('branch', 'unknown')
@@ -207,10 +212,16 @@ def makePlot(i, remixFile, nStp, args, varDict):
             hemi = 's'
 
         if do_vid:
-            filename = "{}.{:0>{n}d}.png".format("remix_"+hemi, i, n=n_pad)
+            if precip:
+                filename = "{}.{:0>{n}d}.png".format("precip_"+hemi, i, n=n_pad)
+            else:
+                filename = "{}.{:0>{n}d}.png".format("remix_"+hemi, i, n=n_pad)
             outPath = os.path.join(outDir, filename)
         else:
-            outPath = "remix_"+hemi+".png"
+            if precip:
+                outPath = "precip_"+hemi+".png"
+            else:
+                outPath = "remix_"+hemi+".png"
 
         # Skip this file if it already exists and we're not supposed to overwrite
         if not do_overwrite and os.path.exists(outPath) and do_vid:
@@ -234,15 +245,24 @@ def makePlot(i, remixFile, nStp, args, varDict):
 
         # Create the individual plots for the current hemisphere.
         axs = [None]*6
-        axs[0] = ion.plot('current', gs=gs[0, 0])
-        axs[1] = ion.plot('sigmap', gs=gs[0, 1])
-        axs[2] = ion.plot('sigmah', gs=gs[0, 2])
-        if do_nflux:
-            axs[3] = ion.plot('flux', gs=gs[1, 0],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
+        if precip:
+            axs[0] = ion.plot('Spar', gs=gs[0, 0])
+            axs[1] = ion.plot('Beflux', gs=gs[0, 1])
+            axs[2] = ion.plot('Ceflux', gs=gs[0, 2])
+            axs[3] = ion.plot('Cusp', gs=gs[1, 0])
+            axs[4] = ion.plot('Benergy', gs=gs[1, 1])
+            axs[5] = ion.plot('Cenergy', gs=gs[1, 2])
+
         else:
-            axs[3] = ion.plot('joule', gs=gs[1, 0])
-        axs[4] = ion.plot('energy', gs=gs[1, 1],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
-        axs[5] = ion.plot('eflux', gs=gs[1, 2],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
+            axs[0] = ion.plot('current', gs=gs[0, 0])
+            axs[1] = ion.plot('sigmap', gs=gs[0, 1])
+            axs[2] = ion.plot('sigmah', gs=gs[0, 2])
+            if do_nflux:
+                axs[3] = ion.plot('flux', gs=gs[1, 0],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
+            else:
+                axs[3] = ion.plot('joule', gs=gs[1, 0])
+            axs[4] = ion.plot('energy', gs=gs[1, 1],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
+            axs[5] = ion.plot('eflux', gs=gs[1, 2],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
 
         # If requested, plot the magnetic footprints for the specified
         # spacecraft.

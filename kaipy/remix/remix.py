@@ -24,7 +24,7 @@ flxCM = cm.inferno
 eflxCM = plt.get_cmap('cmr.seaweed')
 
 class remix:
-	"""
+	r"""
 	A class for handling and manipulating ion data in the REMIX format.
 
 	Args:
@@ -121,7 +121,15 @@ class remix:
 			'Peflux': {'min': 0, 'max': 1.},
 			'beta': {'min':0.0, 'max':0.5},
 			'deltae': {'min':0, 'max':20},
-			'amtype': {'min':0, 'max':3}
+			'amtype': {'min':0, 'max':3},
+			'Benergy': {'min': 0, 'max': 1},
+			'Bflux': {'min': 0, 'max': 1.e10},
+			'Beflux': {'min': 0, 'max': 10.},
+			'Cenergy': {'min': 0, 'max': 5},
+			'Cflux': {'min': 0, 'max': 1.e10},
+			'Ceflux': {'min': 0, 'max': 10.},
+			'Cusp': {'min': 0, 'max': 1},
+			'Spar': {'min': -5.0, 'max': 5.0}
 		}
 
 	def get_data(self, h5file, step):
@@ -202,6 +210,15 @@ class remix:
 				self.variables['Penergy']['data'][np.isnan(self.variables['Penergy']['data'])] = 1.e-20
 				self.variables['Pflux']['data'] = self.variables['Peflux']['data'] / self.variables['Penergy']['data'] / (1.6e-9)
 				self.variables['Pflux']['data'][self.variables['Penergy']['data'] == 1.e-20] = 0.
+			if 'BBE average energy ' + h in self.ion.keys():
+				self.variables['Benergy']['data'] = self.ion['BBE average energy ' + h]
+				self.variables['Bflux']['data'] = self.ion['BBE number flux ' + h]
+				self.variables['Beflux']['data'] = self.variables['Benergy']['data'] * self.variables['Bflux']['data'] * 1.6e-9
+				self.variables['Cenergy']['data'] = self.ion['CUSP average energy ' + h]
+				self.variables['Cflux']['data'] = self.ion['CUSP number flux ' + h]
+				self.variables['Ceflux']['data'] = self.variables['Cenergy']['data'] * self.variables['Cflux']['data'] * 1.6e-9
+				self.variables['Cusp']['data'] = self.ion['CUSP mask ' + h]
+				self.variables['Spar']['data'] = self.ion['Field-aligned Poynting flux ' + h]
 		else:
 			# Initialize variables for the 'south' hemisphere
 			self.variables['potential']['data'] = self.ion['Potential ' + h][:, ::-1]
@@ -235,6 +252,15 @@ class remix:
 				self.variables['Penergy']['data'][np.isnan(self.variables['Penergy']['data'])] = 1.e-20
 				self.variables['Pflux']['data'] = self.variables['Peflux']['data'] / self.variables['Penergy']['data'] / (1.6e-9)
 				self.variables['Pflux']['data'][self.variables['Penergy']['data'] == 1.e-20] = 0.
+			if 'BBE average energy ' + h in self.ion.keys():
+				self.variables['Benergy']['data'] = self.ion['BBE average energy ' + h][:, ::-1]
+				self.variables['Bflux']['data'] = self.ion['BBE number flux ' + h][:, ::-1]
+				self.variables['Beflux']['data'] = self.variables['Benergy']['data'] * self.variables['Bflux']['data'] * 1.6e-9
+				self.variables['Cenergy']['data'] = self.ion['CUSP average energy ' + h][:, ::-1]
+				self.variables['Cflux']['data'] = self.ion['CUSP number flux ' + h][:, ::-1]
+				self.variables['Ceflux']['data'] = self.variables['Cenergy']['data'] * self.variables['Cflux']['data'] * 1.6e-9
+				self.variables['Cusp']['data'] = self.ion['CUSP mask ' + h][:, ::-1]
+				self.variables['Spar']['data'] = self.ion['Field-aligned Poynting flux ' + h][:, ::-1]
 
 		# convert energy flux to erg/cm2/s to conform to Newell++, doi:10.1029/2009JA014326, 2009
 		self.variables['eflux']['data'] = self.variables['energy']['data'] * self.variables['flux']['data'] * 1.6e-9
@@ -468,7 +494,16 @@ class remix:
 					'Deflux'     : r'Diffuse Energy flux [erg/cm$^2$s]',
 					'Penergy'    : r'Diffuse Proton Energy [keV]',
 					'Pflux'      : r'Diffuse Proton Flux [1/cm$^2$s]',
-					'Peflux'     : r'Diffuse Proton Energy flux [erg/cm$^2$s]'
+					'Peflux'     : r'Diffuse Proton Energy flux [erg/cm$^2$s]',
+					'npsp'      : r'Plasmaspheric density [1/cc]',
+					'Benergy'    : r'BBE Energy [keV]',
+					'Bflux'      : r'BBE Flux [1/cm$^2$s]',
+					'Beflux'     : r'BBE Energy flux [erg/cm$^2$s]',
+					'Cenergy'    : r'CUSP Energy [keV]',
+					'Cflux'      : r'CUSP Flux [1/cm$^2$s]',
+					'Ceflux'     : r'CUSP Energy flux [erg/cm$^2$s]',
+					'Cusp'       : r'CUSP region',
+					'Spar'       : r'Parallel Poynting flux [mW/m$^2$]'
 					}
 		cblabels.update(addlabels)  # a way to add cb labels directly through function arguments (e.g., for new variables)
 
@@ -484,7 +519,7 @@ class remix:
 			upper = self.variables[varname]['data'].max()
 
 		# define number format string for min/max labels
-		if varname not in ['flux','Dflux','Mflux','Pflux']:
+		if varname not in ['flux','Dflux','Mflux','Pflux','Bflux','Cflux']:
 			if varname == 'jped':
 				format_str = '%.2f'
 			else:
@@ -492,9 +527,14 @@ class remix:
 		else:
 			format_str = '%.1e'
 
-		if (varname == 'potential') or (varname == 'current'):
+		if varname in ['potential', 'current', 'Spar'] :
 			cmap=facCM
-		elif varname in ['flux','energy','eflux','joule','Mflux','Menergy','Meflux','Dflux','Denergy','Deflux','Pflux','Penergy','Peflux']:
+		elif varname in ['flux','energy','eflux','joule',
+				   'Mflux','Menergy','Meflux',
+				   'Dflux','Denergy','Deflux',
+				   'Pflux','Penergy','Peflux',
+				   'Bflux','Benergy','Beflux',
+				   'Cflux','Cenergy','Ceflux']:
 			if not doMNDF:
 				cmap=flxCM
 			else:
@@ -508,14 +548,14 @@ class remix:
 			cmap = cm.YlOrRd
 		elif (varname == 'beta'): 
 			cmap=cm.inferno
-		elif (varname == 'gtype'): 
+		elif (varname in ['gtype', 'Cusp']): 
 			cmap=cm.magma_r
 		elif (varname == 'deltae'): 
 			cmap=cm.viridis
 		else:
 			cmap=None # default is used
 		
-		if varname in ['eflux','Meflux','Deflux','Peflux']:
+		if varname in ['eflux','Meflux','Deflux','Peflux','Beflux','Ceflux']:
 			ri=6500.e3
 			areaMixGrid = self.calcFaceAreas(x,y)*ri*ri
 			hp = areaMixGrid*self.variables[varname]['data'][:,:]/(1.6e-9)
@@ -545,8 +585,6 @@ class remix:
 			tOff = np.pi/2.
 		circles = np.sin(np.array(circle_list)*np.pi/180.)
 
-		
-
 		if varname == 'joule':
 			self.variables[varname]['data'] = self.joule()*1.e3  # convert to mW/m^2
 
@@ -572,21 +610,21 @@ class remix:
 			numAmax = 1e9
 			engAmax = 20
 			idiff = self.variables['amtype']['data']<=2
-			if varname in ['eflux','Meflux','Deflux','thmeflux']:
+			if varname in ['eflux','Meflux','Deflux','thmeflux','Peflux','Beflux','Ceflux']:
 				variable = self.variables[varname]['data']
 				variable[idiff] = -abs(variable[idiff])
 				# use linear scale if below 0.1 mW/m^2
 				# set color bar limit at efxAmax mW/m^2
 				vQ = kv.genNorm(efxAmax,doSymLog=False,linP=0.01*efxAmax)
 				p=ax.pcolormesh(theta+tOff,r,variable,cmap=cmap,norm=vQ)
-			elif varname in ['flux','Mflux','Dflux','thmflux']:
+			elif varname in ['flux','Mflux','Dflux','thmflux','Pflux','Bflux','Cflux']:
 				variable = self.variables[varname]['data']
 				variable[idiff] = -abs(variable[idiff])
 				# use linear scale if below 1e7 #/cm^2/s
 				# set color bar limit at numAmax #/cm^2/s
 				vQ = kv.genNorm(numAmax,doSymLog=False,linP=0.01*numAmax)
 				p=ax.pcolormesh(theta+tOff,r,variable,cmap=cmap,norm=vQ)
-			elif varname in ['energy','Menergy','Denergy']:
+			elif varname in ['energy','Menergy','Denergy','thmenergy','Penergy','Benergy','Cenergy']:
 				variable = self.variables[varname]['data']
 				variable[idiff] = -abs(variable[idiff])
 				# use linear scale if below 0.1 keV
@@ -606,17 +644,20 @@ class remix:
 					ax.text(-75.*np.pi/180.,1.2*r.max(),('min: '+format_str+'\nmax: ' +format_str) % 
 					  (variable.min() ,variable.max()))
 				else:
-					if varname in ['flux','Mflux','Dflux']:
+					if varname in ['flux','Mflux','Dflux','Pflux','Bflux','Cflux']:
 						cticks = cb.get_ticks()
 						cticklab = [str('{:6.1e}'.format(abs(tick))) for tick in cticks]
 						cb.set_ticklabels(cticklab)
-					if varname in ['eflux','Meflux','Deflux','energy','Menergy','Denergy']:
+					if varname in ['eflux','Meflux','Deflux','energy','Menergy','Denergy','Peflux','Beflux','Ceflux','Benergy','Cenergy']:
 						cticks = cb.get_ticks()
 						cticklab = [str('{:.1f}'.format(abs(tick))) for tick in cticks]
 						cb.set_ticklabels(cticklab)
 				if varname in ['gtype']:
 					cb.set_ticks([0,1])
 					cb.set_ticklabels(['MHD','IMAG'])
+				if varname in ['Cusp']:
+					cb.set_ticks([0,1])
+					cb.set_ticklabels(['Empty','Cusp'])
 			
 		lines, labels = plt.thetagrids((0.,90.,180.,270.),hour_labels)
 		lines, labels = plt.rgrids(circles,lbls,fontsize=8,color=latlblclr)
@@ -627,7 +668,7 @@ class remix:
 		# ax.axis([0,2*np.pi,0,r.max()],'tight')
 		ax.axis([0,2*np.pi,0,r.max()])
 		if (not doInset):
-			if doMNDF and varname in ['eflux','Meflux','Deflux','flux','Mflux','Dflux','energy','Menergy','Denergy']:
+			if doMNDF and varname in ['eflux','Meflux','Deflux','flux','Mflux','Dflux','energy','Menergy','Denergy','Peflux','Beflux','Ceflux','Benergy','Cenergy','Pflux','Bflux','Cflux']:
 				mono=variable.copy()
 				diff=variable.copy()
 				mono[ idiff]=0.0
@@ -639,7 +680,7 @@ class remix:
 			else:
 				ax.text(-75.*np.pi/180.,1.2*r.max(),('min: '+format_str+'\nmax: ' +format_str) % (variable.min() ,variable.max()))
 
-			if varname in ['eflux','Meflux','Deflux','Peflux']:
+			if varname in ['eflux','Meflux','Deflux','Peflux','Beflux','Ceflux']:
 				ax.text(75.*np.pi/180.,1.3*r.max(),('GW: '+format_str) % power)
 			if (varname == 'current'):
 				ax.text(-(73.+45.)*np.pi/180.,1.3*r.max(),('MA: '+format_str) % pfac)
@@ -959,7 +1000,7 @@ class remix:
 
 	# FIXME: Make work for SOUTH
 	def BSFluxTubeInt(self,xyz,Rinner,rsegments = 10):
-		"""
+		r"""
 		Compute flux-tube Biot-Savart integral \int dl bhat x r'/|r'|^3
 
 		Args:
