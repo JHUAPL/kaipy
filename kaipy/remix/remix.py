@@ -79,7 +79,7 @@ class remix:
 		This class assumes that the REMIX file is in a specific format and follows certain naming conventions for the variables.
 	"""
 
-	def __init__(self, h5file, step):
+	def __init__(self, h5file, step, sliced='all'):
 		"""
 		Initialize the Remix object.
 
@@ -93,7 +93,7 @@ class remix:
 			variables (dict): Dictionary defining the data limits for different variables.
 		"""
 		# create the ion object to store data and coordinates
-		self.ion = self.get_data(h5file, step)
+		self.ion = self.get_data(h5file, step, sliced='all')
 		self.Initialized = False
 
 		# define default data limits for plotting
@@ -129,10 +129,10 @@ class remix:
 			'Cflux': {'min': 0, 'max': 1.e10},
 			'Ceflux': {'min': 0, 'max': 10.},
 			'Cusp': {'min': 0, 'max': 1},
-			'Spar': {'min': -5.0, 'max': 5.0}
+			'Spar': {'min': -2.0, 'max': 2.0}
 		}
 
-	def get_data(self, h5file, step):
+	def get_data(self, h5file, step, sliced='all'):
 		"""
 		Retrieve data from an HDF5 file for a given step.
 
@@ -154,7 +154,14 @@ class remix:
 			ion['X'] = f['X'][:]
 			ion['Y'] = f['Y'][:]
 			for h in f['Step#%d' % step].keys():
-				ion[h] = f['Step#%d' % step][h][:]
+				if sliced=='pot' and h not in ['Potential NORTH','Potential SOUTH','Field-aligned current NORTH','Field-aligned current SOUTH','Pedersen conductance NORTH','Pedersen conductance SOUTH','Hall conductance NORTH','Hall conductance SOUTH','Average energy NORTH','Average energy SOUTH','Number flux NORTH','Number flux SOUTH']:
+					ion[h] = f['Step#%d' % step][h][:]
+				elif sliced=='precip' and h not in ['BBE average energy NORTH','BBE average energy SOUTH','BBE number flux NORTH','BBE number flux SOUTH','CUSP average energy NORTH','CUSP average energy SOUTH','CUSP number flux NORTH','CUSP number flux SOUTH','CUSP mask NORTH','CUSP mask SOUTH','HL Field-aligned Poynting flux NORTH','HL Field-aligned Poynting flux SOUTH']:
+					ion[h] = f['Step#%d' % step][h][:]
+				elif sliced=='all':
+					ion[h] = f['Step#%d' % step][h][:]
+				else:
+					continue
 
 		# Get spherical coords
 		ion['R'], ion['THETA'] = self.get_spherical(ion['X'], ion['Y'])
@@ -163,7 +170,7 @@ class remix:
 
 
 	# TODO: check for variable names passed to plot
-	def init_vars(self, hemisphere):
+	def init_vars(self, hemisphere, sliced='all'):
 		"""
 		Initialize the variables based on the given hemisphere.
 
@@ -178,92 +185,101 @@ class remix:
 
 		# Initialize variables based on the hemisphere
 		if (h == 'NORTH'):
-			# Initialize variables for the 'north' hemisphere
-			self.variables['potential']['data'] = self.ion['Potential ' + h]
-			self.variables['current']['data'] = -self.ion['Field-aligned current ' + h]  # note, converting to common convention (upward=positive)
-			self.variables['sigmap']['data'] = self.ion['Pedersen conductance ' + h]
-			self.variables['sigmah']['data'] = self.ion['Hall conductance ' + h]
-			self.variables['energy']['data'] = self.ion['Average energy ' + h]
-			self.variables['flux']['data'] = self.ion['Number flux ' + h]
-			self.variables['beta']['data'] = self.ion['RCM beta '+h]
-			self.variables['deltae']['data'] = self.ion['Mono potential drop '+h]
-			self.variables['amtype']['data'] = self.ion['Auroral model type '+h]
-			if 'RCM grid type ' + h in self.ion.keys():
-				self.variables['gtype']['data'] = self.ion['RCM grid type ' + h]
-			if 'RCM plasmasphere density ' + h in self.ion.keys():
-				self.variables['npsp']['data'] = self.ion['RCM plasmasphere density ' + h] * 1.0e-6  # /m^3 -> /cc.
-			if 'Zhang average energy ' + h in self.ion.keys():
-				self.variables['Menergy']['data'] = self.ion['Zhang average energy ' + h]
-				self.variables['Mflux']['data'] = self.ion['Zhang number flux ' + h]
-				self.variables['Meflux']['data'] = self.variables['Menergy']['data'] * self.variables['Mflux']['data'] * 1.6e-9
-			if 'IM average energy ' + h in self.ion.keys():
-				self.variables['Denergy']['data'] = self.ion['IM average energy ' + h]
-				self.variables['Deflux']['data'] = self.ion['IM Energy flux ' + h]
-				self.variables['Denergy']['data'][self.variables['Denergy']['data'] == 0] = 1.e-20
-				self.variables['Denergy']['data'][np.isnan(self.variables['Denergy']['data'])] = 1.e-20
-				self.variables['Dflux']['data'] = self.variables['Deflux']['data'] / self.variables['Denergy']['data'] / (1.6e-9)
-				self.variables['Dflux']['data'][self.variables['Denergy']['data'] == 1.e-20] = 0.
-			if 'IM average energy proton ' + h in self.ion.keys():
-				self.variables['Penergy']['data'] = self.ion['IM average energy proton ' + h]
-				self.variables['Peflux']['data'] = self.ion['IM Energy flux proton ' + h]
-				self.variables['Penergy']['data'][self.variables['Penergy']['data'] == 0] = 1.e-20
-				self.variables['Penergy']['data'][np.isnan(self.variables['Penergy']['data'])] = 1.e-20
-				self.variables['Pflux']['data'] = self.variables['Peflux']['data'] / self.variables['Penergy']['data'] / (1.6e-9)
-				self.variables['Pflux']['data'][self.variables['Penergy']['data'] == 1.e-20] = 0.
-			if 'BBE average energy ' + h in self.ion.keys():
-				self.variables['Benergy']['data'] = self.ion['BBE average energy ' + h]
-				self.variables['Bflux']['data'] = self.ion['BBE number flux ' + h]
-				self.variables['Beflux']['data'] = self.variables['Benergy']['data'] * self.variables['Bflux']['data'] * 1.6e-9
-				self.variables['Cenergy']['data'] = self.ion['CUSP average energy ' + h]
-				self.variables['Cflux']['data'] = self.ion['CUSP number flux ' + h]
-				self.variables['Ceflux']['data'] = self.variables['Cenergy']['data'] * self.variables['Cflux']['data'] * 1.6e-9
-				self.variables['Cusp']['data'] = self.ion['CUSP mask ' + h]
-				self.variables['Spar']['data'] = self.ion['Field-aligned Poynting flux ' + h]
+			if sliced in ['all','pot']:
+				# Initialize variables for the 'north' hemisphere
+				self.variables['potential']['data'] = self.ion['Potential ' + h]
+				self.variables['current']['data'] = -self.ion['Field-aligned current ' + h]  # note, converting to common convention (upward=positive)
+				self.variables['sigmap']['data'] = self.ion['Pedersen conductance ' + h]
+				self.variables['sigmah']['data'] = self.ion['Hall conductance ' + h]
+				self.variables['energy']['data'] = self.ion['Average energy ' + h]
+				self.variables['flux']['data'] = self.ion['Number flux ' + h]
+				# convert energy flux to erg/cm2/s to conform to Newell++, doi:10.1029/2009JA014326, 2009
+				self.variables['eflux']['data'] = self.variables['energy']['data'] * self.variables['flux']['data'] * 1.6e-9
+			if sliced in ['all']:
+				self.variables['beta']['data'] = self.ion['RCM beta '+h]
+				self.variables['deltae']['data'] = self.ion['Mono potential drop '+h]
+				self.variables['amtype']['data'] = self.ion['Auroral model type '+h]
+				if 'RCM grid type ' + h in self.ion.keys():
+					self.variables['gtype']['data'] = self.ion['RCM grid type ' + h]
+				if 'RCM plasmasphere density ' + h in self.ion.keys():
+					self.variables['npsp']['data'] = self.ion['RCM plasmasphere density ' + h] * 1.0e-6  # /m^3 -> /cc.
+				if 'Zhang average energy ' + h in self.ion.keys():
+					self.variables['Menergy']['data'] = self.ion['Zhang average energy ' + h]
+					self.variables['Mflux']['data'] = self.ion['Zhang number flux ' + h]
+					self.variables['Meflux']['data'] = self.variables['Menergy']['data'] * self.variables['Mflux']['data'] * 1.6e-9
+				if 'IM average energy ' + h in self.ion.keys():
+					self.variables['Denergy']['data'] = self.ion['IM average energy ' + h]
+					self.variables['Deflux']['data'] = self.ion['IM Energy flux ' + h]
+					self.variables['Denergy']['data'][self.variables['Denergy']['data'] == 0] = 1.e-20
+					self.variables['Denergy']['data'][np.isnan(self.variables['Denergy']['data'])] = 1.e-20
+					self.variables['Dflux']['data'] = self.variables['Deflux']['data'] / self.variables['Denergy']['data'] / (1.6e-9)
+					self.variables['Dflux']['data'][self.variables['Denergy']['data'] == 1.e-20] = 0.
+				if 'IM average energy proton ' + h in self.ion.keys():
+					self.variables['Penergy']['data'] = self.ion['IM average energy proton ' + h]
+					self.variables['Peflux']['data'] = self.ion['IM Energy flux proton ' + h]
+					self.variables['Penergy']['data'][self.variables['Penergy']['data'] == 0] = 1.e-20
+					self.variables['Penergy']['data'][np.isnan(self.variables['Penergy']['data'])] = 1.e-20
+					self.variables['Pflux']['data'] = self.variables['Peflux']['data'] / self.variables['Penergy']['data'] / (1.6e-9)
+					self.variables['Pflux']['data'][self.variables['Penergy']['data'] == 1.e-20] = 0.
+			
+			if sliced in ['all','precip']:
+				if 'BBE average energy ' + h in self.ion.keys():
+					self.variables['Benergy']['data'] = self.ion['BBE average energy ' + h]
+					self.variables['Bflux']['data'] = self.ion['BBE number flux ' + h]
+					self.variables['Beflux']['data'] = self.variables['Benergy']['data'] * self.variables['Bflux']['data'] * 1.6e-9
+					self.variables['Cenergy']['data'] = self.ion['CUSP average energy ' + h]
+					self.variables['Cflux']['data'] = self.ion['CUSP number flux ' + h]
+					self.variables['Ceflux']['data'] = self.variables['Cenergy']['data'] * self.variables['Cflux']['data'] * 1.6e-9
+					self.variables['Cusp']['data'] = self.ion['CUSP mask ' + h]
+					self.variables['Spar']['data'] = self.ion['HL Field-aligned Poynting flux ' + h]
 		else:
-			# Initialize variables for the 'south' hemisphere
-			self.variables['potential']['data'] = self.ion['Potential ' + h][:, ::-1]
-			self.variables['current']['data'] = self.ion['Field-aligned current ' + h][:, ::-1]
-			self.variables['sigmap']['data'] = self.ion['Pedersen conductance ' + h][:, ::-1]
-			self.variables['sigmah']['data'] = self.ion['Hall conductance ' + h][:, ::-1]
-			self.variables['energy']['data'] = self.ion['Average energy ' + h][:, ::-1]
-			self.variables['flux']['data'] = self.ion['Number flux ' + h][:, ::-1]
-			self.variables['beta']['data'] = self.ion['RCM beta '+h][:, ::-1]
-			self.variables['deltae']['data'] = self.ion['Mono potential drop '+h][:, ::-1]
-			self.variables['amtype']['data'] = self.ion['Auroral model type '+h][:, ::-1]
-			if 'RCM grid type ' + h in self.ion.keys():
-				self.variables['gtype']['data'] = self.ion['RCM grid type ' + h][:, ::-1]
-			if 'RCM plasmasphere density ' + h in self.ion.keys():
-				self.variables['npsp']['data'] = self.ion['RCM plasmasphere density ' + h][:, ::-1] * 1.0e-6  # /m^3 -> /cc.
-			if 'Zhang average energy ' + h in self.ion.keys():
-				self.variables['Menergy']['data'] = self.ion['Zhang average energy ' + h][:, ::-1]
-				self.variables['Mflux']['data'] = self.ion['Zhang number flux ' + h][:, ::-1]
-				self.variables['Meflux']['data'] = self.variables['Menergy']['data'] * self.variables['Mflux']['data'] * 1.6e-9
-			if 'IM average energy ' + h in self.ion.keys():
-				self.variables['Denergy']['data'] = self.ion['IM average energy ' + h][:, ::-1]
-				self.variables['Deflux']['data'] = self.ion['IM Energy flux ' + h][:, ::-1]
-				self.variables['Denergy']['data'][self.variables['Denergy']['data'] == 0] = 1.e-20
-				self.variables['Denergy']['data'][np.isnan(self.variables['Denergy']['data'])] = 1.e-20
-				self.variables['Dflux']['data'] = self.variables['Deflux']['data'] / self.variables['Denergy']['data'] / (1.6e-9)
-				self.variables['Dflux']['data'][self.variables['Denergy']['data'] == 1.e-20] = 0.
-			if 'IM average energy proton ' + h in self.ion.keys():
-				self.variables['Penergy']['data'] = self.ion['IM average energy proton ' + h][:, ::-1]
-				self.variables['Peflux']['data'] = self.ion['IM Energy flux proton ' + h][:, ::-1]
-				self.variables['Penergy']['data'][self.variables['Penergy']['data'] == 0] = 1.e-20
-				self.variables['Penergy']['data'][np.isnan(self.variables['Penergy']['data'])] = 1.e-20
-				self.variables['Pflux']['data'] = self.variables['Peflux']['data'] / self.variables['Penergy']['data'] / (1.6e-9)
-				self.variables['Pflux']['data'][self.variables['Penergy']['data'] == 1.e-20] = 0.
-			if 'BBE average energy ' + h in self.ion.keys():
-				self.variables['Benergy']['data'] = self.ion['BBE average energy ' + h][:, ::-1]
-				self.variables['Bflux']['data'] = self.ion['BBE number flux ' + h][:, ::-1]
-				self.variables['Beflux']['data'] = self.variables['Benergy']['data'] * self.variables['Bflux']['data'] * 1.6e-9
-				self.variables['Cenergy']['data'] = self.ion['CUSP average energy ' + h][:, ::-1]
-				self.variables['Cflux']['data'] = self.ion['CUSP number flux ' + h][:, ::-1]
-				self.variables['Ceflux']['data'] = self.variables['Cenergy']['data'] * self.variables['Cflux']['data'] * 1.6e-9
-				self.variables['Cusp']['data'] = self.ion['CUSP mask ' + h][:, ::-1]
-				self.variables['Spar']['data'] = self.ion['Field-aligned Poynting flux ' + h][:, ::-1]
+			if sliced in ['all','pot']:
+				# Initialize variables for the 'south' hemisphere
+				self.variables['potential']['data'] = self.ion['Potential ' + h][:, ::-1]
+				self.variables['current']['data'] = self.ion['Field-aligned current ' + h][:, ::-1]
+				self.variables['sigmap']['data'] = self.ion['Pedersen conductance ' + h][:, ::-1]
+				self.variables['sigmah']['data'] = self.ion['Hall conductance ' + h][:, ::-1]
+				self.variables['energy']['data'] = self.ion['Average energy ' + h][:, ::-1]
+				self.variables['flux']['data'] = self.ion['Number flux ' + h][:, ::-1]
+				# convert energy flux to erg/cm2/s to conform to Newell++, doi:10.1029/2009JA014326, 2009
+				self.variables['eflux']['data'] = self.variables['energy']['data'] * self.variables['flux']['data'] * 1.6e-9
+			if sliced in ['all']:
+				self.variables['beta']['data'] = self.ion['RCM beta '+h][:, ::-1]
+				self.variables['deltae']['data'] = self.ion['Mono potential drop '+h][:, ::-1]
+				self.variables['amtype']['data'] = self.ion['Auroral model type '+h][:, ::-1]
+				if 'RCM grid type ' + h in self.ion.keys():
+					self.variables['gtype']['data'] = self.ion['RCM grid type ' + h][:, ::-1]
+				if 'RCM plasmasphere density ' + h in self.ion.keys():
+					self.variables['npsp']['data'] = self.ion['RCM plasmasphere density ' + h][:, ::-1] * 1.0e-6  # /m^3 -> /cc.
+				if 'Zhang average energy ' + h in self.ion.keys():
+					self.variables['Menergy']['data'] = self.ion['Zhang average energy ' + h][:, ::-1]
+					self.variables['Mflux']['data'] = self.ion['Zhang number flux ' + h][:, ::-1]
+					self.variables['Meflux']['data'] = self.variables['Menergy']['data'] * self.variables['Mflux']['data'] * 1.6e-9
+				if 'IM average energy ' + h in self.ion.keys():
+					self.variables['Denergy']['data'] = self.ion['IM average energy ' + h][:, ::-1]
+					self.variables['Deflux']['data'] = self.ion['IM Energy flux ' + h][:, ::-1]
+					self.variables['Denergy']['data'][self.variables['Denergy']['data'] == 0] = 1.e-20
+					self.variables['Denergy']['data'][np.isnan(self.variables['Denergy']['data'])] = 1.e-20
+					self.variables['Dflux']['data'] = self.variables['Deflux']['data'] / self.variables['Denergy']['data'] / (1.6e-9)
+					self.variables['Dflux']['data'][self.variables['Denergy']['data'] == 1.e-20] = 0.
+				if 'IM average energy proton ' + h in self.ion.keys():
+					self.variables['Penergy']['data'] = self.ion['IM average energy proton ' + h][:, ::-1]
+					self.variables['Peflux']['data'] = self.ion['IM Energy flux proton ' + h][:, ::-1]
+					self.variables['Penergy']['data'][self.variables['Penergy']['data'] == 0] = 1.e-20
+					self.variables['Penergy']['data'][np.isnan(self.variables['Penergy']['data'])] = 1.e-20
+					self.variables['Pflux']['data'] = self.variables['Peflux']['data'] / self.variables['Penergy']['data'] / (1.6e-9)
+					self.variables['Pflux']['data'][self.variables['Penergy']['data'] == 1.e-20] = 0.
+			if sliced in ['all','precip']:
+				if 'BBE average energy ' + h in self.ion.keys():
+					self.variables['Benergy']['data'] = self.ion['BBE average energy ' + h][:, ::-1]
+					self.variables['Bflux']['data'] = self.ion['BBE number flux ' + h][:, ::-1]
+					self.variables['Beflux']['data'] = self.variables['Benergy']['data'] * self.variables['Bflux']['data'] * 1.6e-9
+					self.variables['Cenergy']['data'] = self.ion['CUSP average energy ' + h][:, ::-1]
+					self.variables['Cflux']['data'] = self.ion['CUSP number flux ' + h][:, ::-1]
+					self.variables['Ceflux']['data'] = self.variables['Cenergy']['data'] * self.variables['Cflux']['data'] * 1.6e-9
+					self.variables['Cusp']['data'] = self.ion['CUSP mask ' + h][:, ::-1]
+					self.variables['Spar']['data'] = self.ion['HL Field-aligned Poynting flux ' + h][:, ::-1]
 
-		# convert energy flux to erg/cm2/s to conform to Newell++, doi:10.1029/2009JA014326, 2009
-		self.variables['eflux']['data'] = self.variables['energy']['data'] * self.variables['flux']['data'] * 1.6e-9
 		# Mask out Eavg where EnFlux<0.1
 		# self.variables['energy']['data'][self.variables['sigmap']['data']<=2.5]=0.0
 		self.Initialized = True

@@ -201,7 +201,10 @@ def makePlot(i, remixFile, nStp, args, varDict):
 
 
     # Read the data into the remix object.
-    ion = remix.remix(remixFile, nStp)
+    if precip:
+        ion = remix.remix(remixFile, nStp, sliced='precip')
+    else:
+        ion = remix.remix(remixFile, nStp, sliced='pot')
     if debug:
         print("ion = %s" % ion)
 
@@ -236,7 +239,10 @@ def makePlot(i, remixFile, nStp, args, varDict):
         )
 
         # Initialize the remix object based on the current hemisphere.
-        ion.init_vars(h)
+        if precip:
+            ion.init_vars(h,sliced='precip')
+        else:
+            ion.init_vars(h,sliced='pot')
 
         # Create the plot layout for the current hemisphere.
         gs = gridspec.GridSpec(
@@ -440,8 +446,8 @@ def main():
             print('Doing multithreading on', ncpus, 'threads')
             with concurrent.futures.ProcessPoolExecutor(max_workers=ncpus) as executor:
                 futures = [executor.submit(makePlot, *args_tuple) for args_tuple in ag]
-                for _ in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
-                    pass
+                for f in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
+                    f.result()
 
             print("Done making all the images. Go to mixVid folder")
 
