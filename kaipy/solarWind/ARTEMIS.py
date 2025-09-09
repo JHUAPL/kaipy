@@ -1,15 +1,12 @@
 # Standard modules
 import datetime
 import numpy
-from scipy.interpolate import interp1d
-from pyspedas import themis
-from pyspedas.projects import omni
-from pytplot import get_data
 from cdasws import CdasWs
+from kaipy.solarWind.OMNI import OMNI
 from kaipy.solarWind.SolarWind import SolarWind
 from kaipy.kdefs import *
 
-class ARTEMIS(SolarWind):
+class ARTEMIS(OMNI):
     """
     Processes ARTEMIS (THEMIS) Solar Wind data using pyspedas with bowshock positions and activity indices from CDAWeb.
     All data is interpolated to a 1-second time grid.
@@ -143,60 +140,6 @@ class ARTEMIS(SolarWind):
         selected = max(x_means, key=x_means.get)
         print(f"Selected spacecraft: {selected} (Mean X: {x_means[selected]:.2f} RE)")
         return selected
-
-    def __get_activity_indices(self, start_time_str, end_time_str):
-        """
-        Retrieve OMNI activity indices (AE, AL, AU, SYM_H) from CDAWeb.
-
-        Args:
-            start_time_str (str): Start time in format 'YYYY-MM-DDTHH:MM:SSZ'.
-            end_time_str (str): End time in format 'YYYY-MM-DDTHH:MM:SSZ'.
-
-        Returns:
-            tuple: (times, ae, al, au, symh) where times is a list of datetime objects and others are index arrays.
-        """
-        cdas = CdasWs()
-        status, result = cdas.get_data(
-            'OMNI_HRO_1MIN',
-            ['AE_INDEX', 'AL_INDEX', 'AU_INDEX', 'SYM_H'],
-            start_time_str,
-            end_time_str
-        )
-        if not result:
-            raise ValueError("No OMNI activity index data found")
-
-        t = result['Epoch']
-        ae = result['AE_INDEX']
-        al = result['AL_INDEX']
-        au = result['AU_INDEX']
-        symh = result['SYM_H']
-
-        return t, ae, al, au, symh
-
-    def __create_1sec_grid(self, start_time, end_time):
-        """
-        Create a 1-second time grid between start_time and end_time.
-
-        Args:
-            start_time (str): Start time in format 'YYYY-MM-DD'.
-            end_time (str): End time in format 'YYYY-MM-DD'.
-
-        Returns:
-            tuple: (dates, times_unix)
-                - dates (list): List of datetime objects at 1-second intervals.
-                - times_unix (numpy.ndarray): Unix timestamps at 1-second intervals.
-        """
-        start_dt = datetime.datetime.strptime(start_time, '%Y-%m-%d')
-        end_dt = datetime.datetime.strptime(end_time, '%Y-%m-%d')
-        delta = end_dt - start_dt
-        seconds = int(delta.total_seconds()) + 1
-        times_unix = numpy.arange(
-            start_dt.timestamp(),
-            end_dt.timestamp() + 1,
-            1.0
-        )
-        dates = [datetime.datetime.fromtimestamp(t, datetime.timezone.utc) for t in times_unix]
-        return dates, times_unix
 
     def __readData(self, t0,t1):
         """
@@ -444,92 +387,6 @@ class ARTEMIS(SolarWind):
             arr[nans] = numpy.interp(numpy.flatnonzero(nans), numpy.flatnonzero(~nans), arr[~nans])
         return arr
 
-    def _removeBadData(self, data, datanames=['Time', 'Bx', 'By', 'Bz', 'Vx', 'Vy', 'Vz', 'n', 'Temp', 'AE', 'AL', 'AU', 'SYMH', 'BowShockX', 'BowShockY', 'BowShockZ'], hasBeenInterpolated=None):
-        """
-        Linearly interpolate over bad data (defined by self.bad_data).
-
-        Args:
-            data (list): 2D list containing the data.
-            datanames (list): List of variable names.
-            hasBeenInterpolated (numpy.ndarray, optional): Boolean array tracking interpolated points.
-
-        Returns:
-            tuple: (numpy.ndarray of interpolated data, numpy.ndarray of interpolation flags)
-        """
-        nvar = len(data[0])
-        if hasBeenInterpolated is None:
-            hasBeenInterpolated = numpy.empty((len(data), nvar-1), dtype=bool)
-            hasBeenInterpolated.fill(False)
-
-        for varIdx in range(1, nvar):
-            lastValidIndex = -1
-            for curIndex, row in enumerate(data):
-                if row[varIdx] in self.bad_data or numpy.isnan(row[varIdx]) or numpy.ma.is_masked(row[varIdx]):
-                    hasBeenInterpolated[curIndex, varIdx-1] = True
-                    if (lastValidIndex == -1) and (curIndex == len(data)-1):
-                        print(f"No good elements, setting all values to 0 for variable: {datanames[varIdx]}")
-                        data[curIndex][varIdx] = 0.0
-                    elif curIndex == len(data)-1:
-                        data[curIndex][varIdx] = data[lastValidIndex][varIdx]
-                    else:
-                        continue
-                if (lastValidIndex + 1) == curIndex:
-                    data[curIndex][varIdx] = float(row[varIdx])
-                else:
-                    if lastValidIndex == -1:
-                        lastValidIndex = 0
-                        data[lastValidIndex][varIdx] = data[curIndex][varIdx]
-                    interpolated = numpy.interp(
-                        range(lastValidIndex, curIndex),
-                        [lastValidIndex, curIndex],
-                        [float(data[lastValidIndex][varIdx]), float(data[curIndex][varIdx])]
-                    )
-                    for j, val in enumerate(interpolated):
-                        data[lastValidIndex + j][varIdx] = val
-                lastValidIndex = curIndex
-
-        return (numpy.array(data, float), hasBeenInterpolated)
-
-    def _coarseFilter(self, dataArray, hasBeenInterpolated):
-        """
-        Use coarse noise filtering to remove outliers beyond self.sigma standard deviations.
-
-        Args:
-            dataArray (numpy.ndarray): 2D array of solar wind data.
-            hasBeenInterpolated (numpy.ndarray): Boolean array tracking interpolated points.
-
-        Returns:
-            tuple: (numpy.ndarray of filtered data, numpy.ndarray of interpolation flags)
-        """
-        stds = []
-        means = []
-        nvar = len(dataArray[0])
-        for varIdx in range(1, nvar):
-            stds.append(numpy.nanstd(dataArray[:, varIdx]))
-            means.append(numpy.nanmean(dataArray[:, varIdx]))
-            lastValidIndex = -1
-            for curIndex, row in enumerate(dataArray):
-                if abs(means[varIdx-1] - row[varIdx]) > self.sigma * stds[varIdx-1]:
-                    hasBeenInterpolated[curIndex, varIdx-1] = True
-                    if curIndex == len(dataArray)-1:
-                        dataArray[curIndex][varIdx] = dataArray[lastValidIndex][varIdx]
-                    else:
-                        continue
-                if (lastValidIndex + 1) != curIndex:
-                    if lastValidIndex == -1:
-                        lastValidIndex = 0
-                        dataArray[lastValidIndex][varIdx] = dataArray[curIndex][varIdx]
-                    interpolated = numpy.interp(
-                        range(lastValidIndex, curIndex),
-                        [lastValidIndex, curIndex],
-                        [float(dataArray[lastValidIndex][varIdx]), float(dataArray[curIndex][varIdx])]
-                    )
-                    for j, val in enumerate(interpolated):
-                        dataArray[lastValidIndex + j][varIdx] = val
-                lastValidIndex = curIndex
-
-        return (dataArray, hasBeenInterpolated)
-
     def _storeDataDict(self, dates, dataArray, hasBeenInterpolated):
         """
         Populate self.data TimeSeries object with the 2D dataArray.
@@ -596,23 +453,7 @@ class ARTEMIS(SolarWind):
         self.data.append('isyBSInterped', 'Is index i of N interpolated from bad data?', r'$\mathrm{boolean}$', hasBeenInterpolated[:,13])
 
         self.data.append('zBS', 'BowShockZ (gsm)', r'$\mathrm{RE}$', dataArray[:,15])
-        self.data.append('iszBSInterped', 'Is index i of N interpolated from bad data?', r'$\mathrm{boolean}$', hasBeenInterpolated[:,14])
-
-
-    def _deltaMinutes(self, t1, startDate):
-        """
-        Returns the number of minutes elapsed between t1 and startDate.
-
-        Args:
-            t1 (datetime): The end date and time.
-            startDate (datetime): The start date and time.
-
-        Returns:
-            float: The number of minutes elapsed.
-        """
-        diff = t1 - startDate
-        return (diff.days * 24.0 * 60.0 + diff.seconds / 60.0)
-    
+        self.data.append('iszBSInterped', 'Is index i of N interpolated from bad data?', r'$\mathrm{boolean}$', hasBeenInterpolated[:,14]) 
     
     def _deltaSeconds(self, t1, startDate):
         """
