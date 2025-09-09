@@ -44,6 +44,7 @@ import h5py as h5
 import tqdm
 from alive_progress import alive_it
 from multiprocessing import Pool
+import multiprocessing.pool as mpp
 from psutil import cpu_count
 import concurrent.futures
 
@@ -154,8 +155,44 @@ def create_command_line_parser():
     )
     return parser
 
+#def istarmap(self, func, iterable, chunksize=1):
+#    """starmap-version of imap
+#    """
+#    self._check_running()
+#    if chunksize < 1:
+#        raise ValueError(
+#            "Chunksize must be 1+, not {0:n}".format(
+#                chunksize))
+#
+#   task_batches = mpp.Pool._get_tasks(func, iterable, chunksize)
+#    result = mpp.IMapIterator(self)
+#    self._taskqueue.put(
+#        (
+#            self._guarded_task_generation(result._job,
+#                                          mpp.starmapstar,
+#                                          task_batches),
+#            result._set_length
+#        ))
+#    return (item for chunk in result for item in chunk)
+
+def istarmap(pool, func, iterable, chunksize=1):
+    """starmap-version of imap for multiprocessing.Pool"""
+    if chunksize < 1:
+        raise ValueError(
+            "Chunksize must be 1+, not {0:n}".format(chunksize))
+    task_batches = mpp.Pool._get_tasks(func, iterable, chunksize)
+    result = mpp.IMapIterator(pool)
+    pool._taskqueue.put(
+        (
+            pool._guarded_task_generation(result._job,
+                                        mpp.starmapstar,
+                                        task_batches),
+            result._set_length
+        ))
+    return (item for chunk in result for item in chunk)
 
 def makePlot(i, remixFile, nStp, args, varDict):
+    #i, remixFile, nStp, args, varDict = args_tuple
     debug = args.debug
     runid = args.id
     do_nflux = args.nflux
@@ -324,9 +361,14 @@ def makePlot(i, remixFile, nStp, args, varDict):
             fig.text(0.1,0.95,f"branch/commit: {branch}/{githash}", fontsize=6)
 
         # Save to file
-        kv.savePic(outPath, dpiQ=300)
+        kv.savePic(outPath)
+        os.fsync(os.open(outPath, os.O_WRONLY))  # Ensure data is flushed to disk
 
     plt.close(fig)
+    return 1
+
+def makePlot_wrapper(args_tuple):
+    return makePlot(*args_tuple)
 
 def main():
     """Plot remix data, either a single time step or as a movie"""
@@ -442,12 +484,33 @@ def main():
             # Make list of parallel arguments
 
             ag = [(i, remixFile, nStp, args, varDict) for i, nStp in enumerate(sIds)]
-            ncpus = min(int(ncpus), cpu_count(logical=False) * 2)
+            ncpus = min(int(ncpus), cpu_count(logical=False) )
             print('Doing multithreading on', ncpus, 'threads')
-            with concurrent.futures.ProcessPoolExecutor(max_workers=ncpus) as executor:
-                futures = [executor.submit(makePlot, *args_tuple) for args_tuple in ag]
-                for f in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
-                    f.result()
+            #with concurrent.futures.ProcessPoolExecutor(max_workers=ncpus) as executor:
+            #    futures = [executor.submit(makePlot, *args_tuple) for args_tuple in ag]
+            #    for _ in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
+            #        #f.result()
+            #        pass
+            with Pool(processes=ncpus) as pool:
+            #    pool.starmap(makePlot, tqdm.tqdm(ag, total=len(ag)))
+            #    list(tqdm.tqdm(pool.starmap(makePlot, ag), total=len(ag)))
+            #    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag), total=len(ag)):
+            #        f  # or handle result if needed
+                try:
+                    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag), total=len(ag)):
+                        f  # No need for f.result(), just iterate to trigger exceptions
+                except Exception as e:
+                    print(f"Error in worker process: {e}")
+                    pool.terminate()
+                    pool.join()
+                    raise  # Optionally re-raise to stop the script
+                pool.close()
+                pool.join()
+            #with Pool(processes=ncpus) as pool:
+            #    iterable = [(i, 'x') for i in range(10)]
+            #    for f in tqdm.tqdm(istarmap(pool,makePlot, ag),
+            #                    total=len(ag)):
+            #        f.result()
 
             print("Done making all the images. Go to mixVid folder")
 

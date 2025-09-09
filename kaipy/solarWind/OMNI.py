@@ -895,6 +895,9 @@ class OMNIW(OMNI):
 
         return (dates_filtered,dataArray_filtered, hasBeenInterpolated_filtered, dataOrigin_filtered)
          
-if __name__ == '__main__':
+def main():
     import doctest
     doctest.testmod()
+
+if __name__ == '__main__':
+    main()

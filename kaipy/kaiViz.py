@@ -6,6 +6,7 @@ from operator import sub
 
 # Third-party modules
 import h5py
+import shutil
 import numpy as np
 from PIL import Image
 import matplotlib as mpl
@@ -86,6 +87,13 @@ from kaipy.kdefs import *
 #---------------------------------
 #Matplotlib helpers
 
+def get_imagemagick_cmd():
+    if shutil.which("magick"):
+        return "magick"
+    elif shutil.which("convert"):
+        return "convert"
+    else:
+        raise RuntimeError("ImageMagick not found")
 
 def SetAx(xyBds=[-1, 1, -1, 1], ax=None, Adj='box'):
     """Set axis plot bounds and aspect ratio.
@@ -309,7 +317,13 @@ def trimFig(fName, bLenX=20, bLenY=None, doEven=True):
     if bLenY is None:
         bLenY = bLenX
 
-    ComS = 'convert -trim -border %dx%d -bordercolor "#FFFFFF" ' % (bLenX, bLenY) + fName + ' ' + fName
+    #ComS = 'magick -trim -border %dx%d -bordercolor "#FFFFFF" ' % (bLenX, bLenY) + fName + ' ' + fName
+    #os.system(ComS)
+    cmd = get_imagemagick_cmd()
+    if cmd == "convert":
+        ComS = f'{cmd} -trim -border {bLenX}x{bLenY} -bordercolor "#FFFFFF" "{fName}" "{fName}"'
+    else:
+        ComS = f'{cmd} "{fName}" -trim -border {bLenX}x{bLenY} -bordercolor "#FFFFFF" "{fName}"'
     os.system(ComS)
 
     if doEven:
@@ -355,7 +369,13 @@ def ShaveX(fName):
     Returns:
         fName file is cropped by one pixel on the right side.
     """
-    ComS = 'convert -crop -1+0 +repage ' + fName + ' ' + fName
+    #ComS = 'convert -crop -1+0 +repage ' + fName + ' ' + fName
+    #os.system(ComS)
+    cmd = get_imagemagick_cmd()
+    if cmd == "convert":
+        ComS = f'{cmd} -crop -1+0 +repage {fName} {fName}'
+    else:
+        ComS = f'{cmd} {fName} -crop -1+0 +repage {fName}'
     os.system(ComS)
 
 def ShaveY(fName):
@@ -368,7 +388,13 @@ def ShaveY(fName):
     Returns:
         fName file is cropped by one pixel on the top.
     """
-    ComS = 'convert -crop +0-1 +repage ' + fName + ' ' + fName
+    #ComS = 'convert -crop +0-1 +repage ' + fName + ' ' + fName
+    #os.system(ComS)
+    cmd = get_imagemagick_cmd()
+    if cmd == "convert":
+        ComS = f'{cmd} -crop +0-1 +repage {fName} {fName}'
+    else:
+        ComS = f'{cmd} {fName} -crop +0-1 +repage {fName}'
     os.system(ComS)
 
 #---------------------------------

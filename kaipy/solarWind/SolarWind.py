@@ -58,18 +58,30 @@ class SolarWind(object):
         
             
     def _getTiltAngle(self, dateTime):
-        """
-        Get the tilt angle for the current Date & Time.
+            """
+            Get the tilt angle for an array of Date & Time values.
 
-        Args:
-            dateTime (datetime): The date and time for which the tilt angle is calculated.
+            Args:
+                dateTime_array (array-like): An array of datetime objects.
 
-        Returns:
-            float: The tilt angle in radians.
-        """
-        (x,y,z) = kaipy.transform.SMtoGSM(0,0,1, dateTime)
+            Returns:
+                numpy.ndarray: An array of tilt angles in radians.
+            """
+            # --- THE FIX IS HERE ---
+            # 1. Get the number of timestamps in the input array.
+            n_times = len(dateTime)
 
-        return numpy.arctan2(x,z)
+            # 2. Create x, y, z arrays of the same length.
+            #    np.zeros fills an array with 0s, np.ones fills with 1s.
+            x_in = numpy.zeros(n_times)
+            y_in = numpy.zeros(n_times)
+            z_in = numpy.ones(n_times)
+            
+            # 3. Pass these correctly-sized arrays to the transformation function.
+            x_out, y_out, z_out = kaipy.transform.SMtoGSM(x_in, y_in, z_in, dateTime)
+
+            # numpy.arctan2 works on the resulting arrays
+            return numpy.arctan2(x_out, z_out)
 
     def _gsm2sm(self, dateTime, x,y,z):
         """

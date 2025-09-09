@@ -124,10 +124,10 @@ class remix:
 			'amtype': {'min':0, 'max':3},
 			'Benergy': {'min': 0, 'max': 1},
 			'Bflux': {'min': 0, 'max': 1.e10},
-			'Beflux': {'min': 0, 'max': 10.},
-			'Cenergy': {'min': 0, 'max': 5},
+			'Beflux': {'min': 0, 'max': 5.},
+			'Cenergy': {'min': 0, 'max': 2},
 			'Cflux': {'min': 0, 'max': 1.e10},
-			'Ceflux': {'min': 0, 'max': 10.},
+			'Ceflux': {'min': 0, 'max': 5.},
 			'Cusp': {'min': 0, 'max': 1},
 			'Spar': {'min': -2.0, 'max': 2.0}
 		}

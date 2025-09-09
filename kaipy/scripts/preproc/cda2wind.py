@@ -33,6 +33,7 @@ from  kaipy.solarWind import swBCplots
 from  kaipy.solarWind.OMNI import OMNI
 from  kaipy.solarWind.WIND import WIND
 from  kaipy.solarWind.SWPC import DSCOVRNC
+from kaipy.solarWind.ARTEMIS import ARTEMIS
 from gfz_client import GFZClient
 
 cdas = CdasWs()
@@ -178,6 +179,7 @@ def main():
     f107Def = args.f107
     kpDef = args.kp
     inSafeMode = args.safe
+    deltaT = "minutes"
 
     #if (obs == 'OMNIW' and args.fn is None): raise Exception('Error: OMNIW requires -fn to specify a WIND file')
 
@@ -353,6 +355,16 @@ def main():
         else:
             filename = 'OMNIW_'+filename
 
+    elif (obs == 'ARTEMIS'):
+        fileType = 'ARTEMIS'
+
+        print('Retrieving ARTEMIS solar wind data from CDAWeb')
+        # Read the solar wind data into 'sw' object and interpolate over the bad data.
+        sw = eval('kaipy.solarWind.'+fileType+'.'+fileType)(t0,t1)
+        filename = fileType
+
+        deltaT = "seconds"
+
     elif (obs == 'DSCOVRNC'):
         fileType = 'SWPC'
         fileType2 = 'DSCOVRNC'
@@ -380,64 +392,68 @@ def main():
             print("\tNot using Bx fields")
             bCoef = [0.0, 0.0, 0.0]
 
-        # Interpolate to one minute:
-        time_1minute = range(int(sw.data.getData('time_min').min()),
-                             int(sw.data.getData('time_min').max()) )
-        n    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('n'))
-        tp   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('t'))
-        vx   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('vx'))
-        vy   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('vy'))
-        vz   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('vz'))
-        cs   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('cs'))
-        va   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('va'))
-        bx   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('bx'))
-        by   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('by'))
-        bz   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('bz'))
-        b    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('b'))
+        # Preload the time array
+        time_dat = sw.data.getData('time_min')
+
+        # Interpolate to integer:
+        time_arr = range(int(time_dat.min()),
+            int(time_dat.max()) )
+
+        n    = np.interp(time_arr, time_dat, sw.data.getData('n'))
+        tp   = np.interp(time_arr, time_dat, sw.data.getData('t'))
+        vx   = np.interp(time_arr, time_dat, sw.data.getData('vx'))
+        vy   = np.interp(time_arr, time_dat, sw.data.getData('vy'))
+        vz   = np.interp(time_arr, time_dat, sw.data.getData('vz'))
+        cs   = np.interp(time_arr, time_dat, sw.data.getData('cs'))
+        va   = np.interp(time_arr, time_dat, sw.data.getData('va'))
+        bx   = np.interp(time_arr, time_dat, sw.data.getData('bx'))
+        by   = np.interp(time_arr, time_dat, sw.data.getData('by'))
+        bz   = np.interp(time_arr, time_dat, sw.data.getData('bz'))
+        b    = np.interp(time_arr, time_dat, sw.data.getData('b'))
 
         try:
-            ae    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('ae'))
+            ae    = np.interp(time_arr, time_dat, sw.data.getData('ae'))
         except:
-            ae    = np.zeros(len(time_1minute))
+            ae    = np.zeros(len(time_arr))
 
         try:
-            al    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('al'))
+            al    = np.interp(time_arr, time_dat, sw.data.getData('al'))
         except:
-            al    = np.zeros(len(time_1minute))
+            al    = np.zeros(len(time_arr))
 
         try:
-            au    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('au'))
+            au    = np.interp(time_arr, time_dat, sw.data.getData('au'))
         except:
-            au    = np.zeros(len(time_1minute))
+            au    = np.zeros(len(time_arr))
 
         try:
-            symh  = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('symh'))
+            symh  = np.interp(time_arr, time_dat, sw.data.getData('symh'))
         except:
-            symh  = np.zeros(len(time_1minute))
+            symh  = np.zeros(len(time_arr))
 
         if doBs:
-            bsx   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('xBS'))
-            bsy   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('yBS'))
-            bsz   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('zBS'))
+            bsx   = np.interp(time_arr, time_dat, sw.data.getData('xBS'))
+            bsy   = np.interp(time_arr, time_dat, sw.data.getData('yBS'))
+            bsz   = np.interp(time_arr, time_dat, sw.data.getData('zBS'))
 
         #grab info on where data is interpolated to include on plots if wanted
         interped = np.zeros((11,len(symh)))
-        interped[0,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isBxInterped'))
-        interped[1,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isByInterped'))
-        interped[2,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isBzInterped'))
-        interped[3,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isVxInterped'))
-        interped[4,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isVyInterped'))
-        interped[5,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isVzInterped'))
-        interped[6,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isNInterped'))
+        interped[0,:] =np.interp(time_arr, time_dat, sw.data.getData('isBxInterped'))
+        interped[1,:] =np.interp(time_arr, time_dat, sw.data.getData('isByInterped'))
+        interped[2,:] =np.interp(time_arr, time_dat, sw.data.getData('isBzInterped'))
+        interped[3,:] =np.interp(time_arr, time_dat, sw.data.getData('isVxInterped'))
+        interped[4,:] =np.interp(time_arr, time_dat, sw.data.getData('isVyInterped'))
+        interped[5,:] =np.interp(time_arr, time_dat, sw.data.getData('isVzInterped'))
+        interped[6,:] =np.interp(time_arr, time_dat, sw.data.getData('isNInterped'))
         try:
-            interped[7,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isCsInterped'))
+            interped[7,:] =np.interp(time_arr, time_dat, sw.data.getData('isCsInterped'))
         except:
-            interped[7,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isTInterped'))
+            interped[7,:] =np.interp(time_arr, time_dat, sw.data.getData('isTInterped'))
 
         if doBs:
-          interped[8,:]  =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isxBSInterped'))
-          interped[9,:]  =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isyBSInterped'))
-          interped[10,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('iszBSInterped'))
+          interped[8,:]  =np.interp(time_arr, time_dat, sw.data.getData('isxBSInterped'))
+          interped[9,:]  =np.interp(time_arr, time_dat, sw.data.getData('isyBSInterped'))
+          interped[10,:] =np.interp(time_arr, time_dat, sw.data.getData('iszBSInterped'))
 
         #finding locations where any variable is interpolated
         isInterp=np.any(interped,axis=0)
@@ -456,15 +472,45 @@ def main():
 
         date = sw.data.getData('meta')['Start date']
 
+        if deltaT == "minutes":
+            deltas = [datetime.timedelta(minutes=float(t)) for t in time_arr]
+        elif deltaT == "seconds":
+            deltas = [datetime.timedelta(seconds=float(t)) for t in time_arr]
+
+        # Convert the list of datetimes into a NumPy array
+        full_dates = [date + dt for dt in deltas]
+
+        # Convert relevant quantities to SM Coordinates
+        v_sm = sw._gsm2sm(full_dates, vx,vy,vz)
+        b_sm = sw._gsm2sm(full_dates, bx,by,bz)
+        if doBs:
+            bs_sm = sw._gsm2sm(full_dates, bsx,bsy,bsz)
+        tilt = sw._getTiltAngle(full_dates)
+
+        
+        if doBs:
+            #lfmD[i] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i],bs_sm[0],bs_sm[1],bs_sm[2]]
+            lfmD = [time_arr,n,v_sm[0],v_sm[1],v_sm[2],cs,b_sm[0],b_sm[1],b_sm[2],b,tilt,ae,al,au,symh,tp,va,mfast,bs_sm[0],bs_sm[1],bs_sm[2]]
+        else:
+            #lfmD[i] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i]]
+            lfmD = [time_arr,n,v_sm[0],v_sm[1],v_sm[2],cs,b_sm[0],b_sm[1],b_sm[2],b,tilt,ae,al,au,symh,tp,va,mfast]
+        lfmD = np.array(lfmD).T
+
+        '''
         nSub = 0
         vxSub = []
-        for i,time in enumerate(time_1minute):
+        for i,time in enumerate(time_arr):
+            if deltaT == "minutes":
+                deltaTime = datetime.timedelta(minutes=time)
+            elif deltaT == "seconds":
+                deltaTime = datetime.timedelta(seconds=time)
+
             # Convert relevant quantities to SM Coordinates
-            v_sm = sw._gsm2sm(date+datetime.timedelta(minutes=time), vx[i],vy[i],vz[i])
-            b_sm = sw._gsm2sm(date+datetime.timedelta(minutes=time), bx[i],by[i],bz[i])
+            v_sm = sw._gsm2sm(date+deltaTime, vx[i],vy[i],vz[i])
+            b_sm = sw._gsm2sm(date+deltaTime, bx[i],by[i],bz[i])
             if doBs:
-                bs_sm = sw._gsm2sm(date+datetime.timedelta(minutes=time), bsx[i],bsy[i],bsz[i])
-            tilt = sw._getTiltAngle(date+datetime.timedelta(minutes=time))
+                bs_sm = sw._gsm2sm(date+deltaTime, bsx[i],bsy[i],bsz[i])
+            tilt = sw._getTiltAngle(date+deltaTime)
 
             if doBs:
                 #lfmD[i] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i],bs_sm[0],bs_sm[1],bs_sm[2]]
@@ -472,7 +518,10 @@ def main():
             else:
                 #lfmD[i] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i]]
                 lfmD[i,:] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i]]
-            
+            '''
+        nSub = 0
+        vxSub = []
+        for i,time in enumerate(time_arr):
             if mfast[i] < minMfast:
                 nSub += 1
                 vxSub.append(v_sm[0])
@@ -494,7 +543,7 @@ def main():
             print()
             print(Color.CYAN+"!!!!!!!!!! WARNING LOW MACH NUMBER:  Mfast < %.3f for %d minutes, may want to extend grid !!!!!!!!!!"%(minMfast,nSub)+Color.END)
             print()
-
+        
         print("Converting to Gamera solar wind file")
         Nt,Nv = lfmD.shape
         print("\tFound %d variables and %d lines"%(Nv,Nt))
@@ -502,7 +551,10 @@ def main():
         #Convert LFM time to seconds and reset to start at 0
         print("\tOffsetting from LFM start (%5.2f min) to Gamera start (%5.2f min)"%(TsL,TsG))
         T0 = lfmD[:,0].min()
-        T = (lfmD[:,0]-TsL+TsG)*60
+        if deltaT == "minutes":
+            T = (lfmD[:,0]-TsL+TsG)*60
+        elif deltaT == "seconds":
+            T = (lfmD[:,0]-TsL+TsG)
 
         #Calculating time in UT
         UT = []
