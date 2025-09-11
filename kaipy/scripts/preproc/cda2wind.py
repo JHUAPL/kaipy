@@ -666,7 +666,7 @@ def getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode):
                     else:
                         print(Color.DARKCYAN+'Setting kp to: %f (can be changed with -kp flag at execution) !!!!!' %(kpDef)+Color.END)
                         kpmin = np.ones(int(totalMin))*kpDef
-    return f107min,kpmin
+    return kpmin,f107min
 
 
 if __name__ == '__main__':
