@@ -237,7 +237,7 @@ class ARTEMIS(OMNI):
         oyBow = fOMNI['BSN_y']      #RE
         ozBow = fOMNI['BSN_z']      #RE
         oT   = fOMNI['T']
-
+        oden = fOMNI['proton_density']
 
         # The .total_seconds() method converts a timedelta object to a float
         fgm_time_delta = numpy.array([(dt - t0).total_seconds() for dt in fgm_time])
@@ -256,12 +256,62 @@ class ARTEMIS(OMNI):
         vz = numpy.interp(interp_to_time, peem_time_delta, Themis_Vel[:, 2])
         n = numpy.interp(interp_to_time, peem_time_delta, Themis_Ne)
 
+        # Calculate time delay for each THEMIS measurement
+        # xBs: position in RE, themis_vel_x: velocity in km/s
+        # peim_time_delta: original THEMIS time in seconds since t0
+
+        # Convert xBs from RE to km
+        xBs_km = oxBow * 6371  # Earth's radius in km
+
+        # Use THEMIS velocity in X (km/s)
+        themis_vel_x = Themis_Vel[:, 0]  # shape matches peem_time_delta
+
+        # Interpolate oxBow to peim_time_delta if needed
+        oxBow_interp = numpy.interp(peim_time_delta, omni_time_delta, oxBow)
+        xBs_km = oxBow_interp * 6371
+
+        # Now xBs_km, themis_vel_x, peim_time_delta are all same length
+        time_delay = xBs_km / themis_vel_x
+        shifted_time = peim_time_delta - time_delay
+
         # Calculate total temperature from THEMIS ion temperature
         Total_T = numpy.sqrt(numpy.sum(numpy.square(numpy.array(Thms_temp)), axis=1))
-        Total_T = numpy.interp(interp_to_time, peim_time_delta, Total_T)
 
         # Interpolate OMNI temperature to 1-second grid
         omni_times = omni_time_delta
+
+        # Interpolate Total_T to omni_times using shifted times
+        Total_T_intp = numpy.interp(omni_times, shifted_time, Total_T)
+
+
+        # Convert OMNI temperature to eV
+        Omni_temp_ev = oT / 11604  # Kelvin to eV
+
+        # Mask out NaN locations in either array
+        valid = ~numpy.isnan(Total_T_intp) & ~numpy.isnan(Omni_temp_ev)
+        X = Total_T_intp[valid]
+        Y = Omni_temp_ev[valid]
+        Wv = ovx[valid]
+        W = Wv / 400.0  # Normalized velocity
+
+        # Build design matrix
+        A = numpy.vstack([Wv, X, Wv * X]).T
+
+        # Fit
+        params, _, _, _ = numpy.linalg.lstsq(A, Y, rcond=None)
+        a_fit, b0_fit, b1_fit = params
+
+        print(f"Temperature Fitting: a_fit = {a_fit:.4f}, b0_fit = {b0_fit:.4f}, b1_fit = {b1_fit:.3e}")
+        '''
+        # Fit the model: Y = a + b*X
+        A = numpy.vstack([numpy.ones_like(X), X, W * X]).T
+        params, _, _, _ = numpy.linalg.lstsq(A, Y, rcond=None)
+        a_fit, b0_fit, b1_fit = params
+        print(f"Fitted constants (interpolated): a = {a_fit}, b0 = {b0_fit}, b1 = {b1_fit}")
+        
+        # Optionally, calculate fitted values
+        Y_fit = a_fit + b_fit * X
+
         omni_temp = oT
         omni_temp_filled = omni_temp.copy()
         nan_indices = numpy.isnan(omni_temp)
@@ -269,10 +319,11 @@ class ARTEMIS(OMNI):
             omni_temp_filled[nan_indices] = numpy.interp(
                 omni_times[nan_indices], omni_times[~nan_indices], omni_temp[~nan_indices]
             )
-        Omni_T_int = numpy.interp(interp_to_time, omni_times, omni_temp_filled)
+
+        Total_T_intp = numpy.interp(omni_times, peim_time_delta, Total_T)
 
         # Convert to eV
-        Omni_temp_ev = Omni_T_int / 11600  # Kelvin to eV
+        Omni_temp_ev = omni_temp_filled / 11604  # Kelvin to eV
 
         # Interpolate NaN values in Total_T and Omni_temp_ev
         Tout_interp = self._interpolate_nans(Total_T)
@@ -280,16 +331,29 @@ class ARTEMIS(OMNI):
 
         # Fit the model: Omni_temp_ev = a + b0*Tout + b1*W*Tout (W=1)
         W = 1
+        W = velocity / 400.0  # Normalized velocity
         X_fit = numpy.vstack([numpy.ones_like(Tout_interp), Tout_interp, W * Tout_interp]).T
         Y_interp = Omni_temp_ev_interp
         params, _, _, _ = numpy.linalg.lstsq(X_fit, Y_interp, rcond=None)
         a_fit, b0_fit, b1_fit = params
         print(f"Fitted constants (interpolated): a = {a_fit}, b0 = {b0_fit}, b1 = {b1_fit}")
-
+        '''
         # Calculate new THEMIS ion temperature
-        Themis_ion_temp_new = (Omni_temp_ev_interp - a_fit) / (b0_fit + b1_fit * W)
-        Themis_ion_temp_new = Themis_ion_temp_new * 11600  # Convert eV back to Kelvin
+        #Themis_ion_temp_new = (Omni_temp_ev - a_fit) / (b0_fit + b1_fit * W)
+        
+        Themis_ion_temp_new = a_fit * themis_vel_x/400.0 + b0_fit * Total_T + b1_fit * (themis_vel_x/400.0) * Total_T
+        Themis_ion_temp_new = Themis_ion_temp_new * 11604  # Convert eV back to Kelvin
 
+        Themis_ion_temp_new = numpy.interp(interp_to_time, peim_time_delta, Themis_ion_temp_new)
+
+        for i in range(len(oden)):
+            if oden[i] in self.bad_data or oden[i] > 999.0:
+                oden[i] = numpy.nan
+        a_oden = numpy.nanmean(oden)
+        a_tden = numpy.nanmean(n)
+        scaling = a_oden / a_tden
+        print(f"Scaling factor for density: {scaling:.3f}")
+        n = n * scaling
         # Fetch bowshock position data
         #dataset, var_name, _ = spacecrafts[self.selected_spacecraft]
         try:
@@ -337,7 +401,7 @@ class ARTEMIS(OMNI):
                 vy[i],  # Vy (GSM, km/s)
                 vz[i],  # Vz (GSM, km/s)
                 n[i],  # Density (1/cm^3)
-                Themis_ion_temp_new[i] / 1e3,  # Temperature (kK)
+                Themis_ion_temp_new[i],  # Temperature (K)
                 ae[i],  # AE (nT)
                 al[i],  # AL (nT)
                 au[i],  # AU (nT)

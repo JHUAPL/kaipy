@@ -203,98 +203,6 @@ def main():
     # pulling data from CDAWeb database
     print('Retrieving f10.7 data from CDAWeb')
 
-    try:
-        statusf107,data = cdas.get_data('OMNI2_H0_MRG1HR', ['F10_INDEX1800','KP1800'], t0r,t1r)
-
-        totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
-        tmin = np.arange(totalMin)
-        t107 = data['Epoch']
-        t107min = np.zeros(len(t107))
-        for i in range(len(t107)):
-            t107min[i]=(t107[i]-t0).days*24.0*60.0+(t107[i]-t0).seconds/60
-
-        f107=data['F10_INDEX1800']
-
-        if (np.all(f107 > maxf107)): #bad values set to 999.9 by cdas
-            if inSafeMode:
-                printErrMsg('No valid f10.7 data')
-
-            print(Color.GREEN+'!!!!!!!!!! Warning: No valid f10.7 data, Attempting to take value from previous day !!!!!!!!!!'+Color.END)
-            prevF107 = getPrevDayF107(t0)
-
-            if(prevF107<=maxf107):
-                print(Color.GREEN+'\tSuccesful. Setting to f10.7 to %f'%(prevF107)+Color.END)
-                f107[:] = prevF107
-            else:
-                if f107Def is not None:
-                    print(Color.GREEN+'!!!!!!!!!! Warning: No valid f10.7 data on previous day either. Setting f10.7 to %f!!!!!!!!!!'%(f107Def)+Color.END)
-                    f107[:] = f107Def
-                else:
-                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: No valid f10.7 data on previous day either. Set f10.7 to use with -f107 flag !!!!!!!!!!'+Color.END)
-        elif (f107[0] > maxf107):
-            indF = np.where(f107<maxf107)[0][0]
-            F107start = f107[indF]
-            f107[0] = F107start
-            print(Color.GREEN+'!!!!!!!!!! Warning: f10.7 starts with a bad value (>%d), setting initial value to first good value: %f !!!!!!!!!!'%(maxf107,F107start)+Color.END)
-
-        #Linearly interpolating and converting hourly cadence to minutes
-        f107min = np.interp(tmin, t107min[f107 < maxf107], f107[f107 < maxf107] )
-
-        kp = data['KP1800']
-        client = GFZClient()
-        if (np.all(kp == 99)):
-            try:
-                    (time,index,status) = client.get_kp_index(starttime=t0Str, endtime=t1Str, index='Kp')
-                    tkp = np.zeros(len(time))
-                    for i in range(len(time)):
-                        tkp[i] = (datetime.datetime.strptime(time[i],fmt+"Z") - t0).days*24.0*60.0 + (datetime.datetime.strptime(time[i],fmt+"Z") - t0).seconds/60
-                    kpmin = np.interp(tmin,tkp,index)
-            except:
-                if inSafeMode:
-                    printErrMsg('No valid Kp data')
-
-                if kpDef is not None:
-                    print(Color.BLUE+"!!!!!!!!!! Warning: No valid Kp data, setting all values in array to %d!!!!!!!!!!"%(kpDef)+Color.END)
-                    kp[:]   = kpDef
-                    kpmin   = np.interp(tmin, t107min, kp) # if no good values, setting all to bad values
-                else:
-                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: No valid Kp data. Set Kp to use with -kp flag !!!!!!!!!!'+Color.END)
-        else:
-            if (kp[0] == 99):
-                indF = np.where(kp!=99)[0][0]
-                KpStart = kp[indF]
-                kp[0] = KpStart
-                print(Color.BLUE+'!!!!!!!!!! Warning: Kp starts with a bad value, setting to first good value: %d !!!!!!!!!!'%(KpStart)+Color.END)
-            kpmin   = np.interp(tmin, t107min[kp != 99], kp[kp!=99]/10.0)
-    except Exception as e:
-            if isinstance(e, SystemExit):
-                raise  # Re-raise SystemExit exception
-            else:
-                if inSafeMode:
-                    printErrMsg('Issue pulling f10.7 and kp data from OMNI, need to be set manually.')
-
-                print(Color.DARKCYAN+"+'!!!!!!!!!! Issue pulling f10.7 and kp data from OMNI, setting manually"+Color.END)
-                totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
-                tmin = np.arange(totalMin)
-                totalMin = totalMin-1
-                if f107Def is None:
-                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: Default f10.7 is not set. Update using -f107 flag at execution !!!!!!!!!!'+Color.END)
-                else:
-                    print(Color.DARKCYAN+'\tSetting f10.7 to: %f !!!!!' %(f107Def)+Color.END)
-                    f107min = np.ones(int(totalMin))*f107Def
-                try:
-                    (time,index,status) = getKpindex.getKpindex(t0Str+"Z",t1Str+"Z",'Kp')
-                    tkp = np.zeros(len(time))
-                    for i in range(len(time)):
-                        tkp[i] = (datetime.datetime.strptime(time[i],fmt+"Z") - t0).days*24.0*60.0 + (datetime.datetime.strptime(time[i],fmt+"Z") - t0).seconds/60
-                    kpmin = np.interp(tmin,tkp,index)
-                except:
-                    if kpDef is None:
-                        sys.exit(Color.YELLOW+'!!!!!!!!!! Error: Default Kp is not set. Update using -kp flag at execution !!!!!!!!!!'+Color.END)
-                    else:
-                        print(Color.DARKCYAN+'Setting kp to: %f (can be changed with -kp flag at execution) !!!!!' %(kpDef)+Color.END)
-                        kpmin = np.ones(int(totalMin))*kpDef
-
     if (obs == 'OMNI'):
         fileType = 'OMNI'
         filename = 'OMNI_HRO_1MIN.txt'
@@ -398,6 +306,8 @@ def main():
         # Interpolate to integer:
         time_arr = range(int(time_dat.min()),
             int(time_dat.max()) )
+        
+        kpmin, f107min = getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode)
 
         n    = np.interp(time_arr, time_dat, sw.data.getData('n'))
         tp   = np.interp(time_arr, time_dat, sw.data.getData('t'))
@@ -645,6 +555,118 @@ def main():
     else:
         raise Exception('Error:  Misunderstood output file format.')
 
+def getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode):
+    
+    try:
+        
+        cdas = CdasWs()
+        t0r = t0.strftime("%Y-%m-%dT%H:%M:%SZ")
+        t1r = t1.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        statusf107,data = cdas.get_data('OMNI2_H0_MRG1HR', ['F10_INDEX1800','KP1800'], t0r,t1r)
+
+        totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
+        #tmin = np.arange(totalMin)
+        t107 = data['Epoch']
+        t107min = np.zeros(len(t107))
+        for i in range(len(t107)):
+            t107min[i]=(t107[i]-t0).days*24.0*60.0+(t107[i]-t0).seconds/60
+
+        f107=data['F10_INDEX1800']
+
+        if (np.all(f107 > maxf107)): #bad values set to 999.9 by cdas
+            if inSafeMode:
+                printErrMsg('No valid f10.7 data')
+
+            print(Color.GREEN+'!!!!!!!!!! Warning: No valid f10.7 data, Attempting to take value from previous day !!!!!!!!!!'+Color.END)
+            prevF107 = getPrevDayF107(t0)
+
+            if(prevF107<=maxf107):
+                print(Color.GREEN+'\tSuccesful. Setting to f10.7 to %f'%(prevF107)+Color.END)
+                f107[:] = prevF107
+            else:
+                if f107Def is not None:
+                    print(Color.GREEN+'!!!!!!!!!! Warning: No valid f10.7 data on previous day either. Setting f10.7 to %f!!!!!!!!!!'%(f107Def)+Color.END)
+                    f107[:] = f107Def
+                else:
+                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: No valid f10.7 data on previous day either. Set f10.7 to use with -f107 flag !!!!!!!!!!'+Color.END)
+        elif (f107[0] > maxf107):
+            indF = np.where(f107<maxf107)[0][0]
+            F107start = f107[indF]
+            f107[0] = F107start
+            print(Color.GREEN+'!!!!!!!!!! Warning: f10.7 starts with a bad value (>%d), setting initial value to first good value: %f !!!!!!!!!!'%(maxf107,F107start)+Color.END)
+
+        #Linearly interpolating and converting hourly cadence to minutes
+        if deltaT == "minutes":
+            f107min = np.interp(time_arr, t107min[f107 < maxf107], f107[f107 < maxf107] )
+        elif deltaT == "seconds":
+            f107min = np.interp(time_arr, t107min[f107 < maxf107]*60.0, f107[f107 < maxf107] )
+
+        kp = data['KP1800']
+        client = GFZClient()
+        if (np.all(kp == 99)):
+            try:
+                    (time,index,status) = client.get_kp_index(starttime=t0Str, endtime=t1Str, index='Kp')
+                    tkp = np.zeros(len(time))
+                    for i in range(len(time)):
+                        tkp[i] = (datetime.datetime.strptime(time[i],fmt+"Z") - t0).days*24.0*60.0 + (datetime.datetime.strptime(time[i],fmt+"Z") - t0).seconds/60
+                    if deltaT == "seconds":
+                        tkp = tkp*60.0
+                    kpmin = np.interp(time_arr,tkp,index)
+            except:
+                if inSafeMode:
+                    printErrMsg('No valid Kp data')
+
+                if kpDef is not None:
+                    print(Color.BLUE+"!!!!!!!!!! Warning: No valid Kp data, setting all values in array to %d!!!!!!!!!!"%(kpDef)+Color.END)
+                    kp[:]   = kpDef
+                    if deltaT == "seconds":
+                        kpmin   = np.interp(time_arr, t107min*60.0, kp)
+                    else:
+                        kpmin   = np.interp(time_arr, t107min, kp) # if no good values, setting all to bad values
+                else:
+                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: No valid Kp data. Set Kp to use with -kp flag !!!!!!!!!!'+Color.END)
+        else:
+            if (kp[0] == 99):
+                indF = np.where(kp!=99)[0][0]
+                KpStart = kp[indF]
+                kp[0] = KpStart
+                print(Color.BLUE+'!!!!!!!!!! Warning: Kp starts with a bad value, setting to first good value: %d !!!!!!!!!!'%(KpStart)+Color.END)
+            if deltaT == "seconds":
+                kpmin   = np.interp(time_arr, t107min[kp != 99]*60.0, kp[kp!=99]/10.0)
+            else:    
+                kpmin   = np.interp(time_arr, t107min[kp != 99], kp[kp!=99]/10.0)
+    except Exception as e:
+            if isinstance(e, SystemExit):
+                raise  # Re-raise SystemExit exception
+            else:
+                if inSafeMode:
+                    printErrMsg('Issue pulling f10.7 and kp data from OMNI, need to be set manually.')
+
+                print(Color.DARKCYAN+"+'!!!!!!!!!! Issue pulling f10.7 and kp data from OMNI, setting manually"+Color.END)
+                #totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
+                #time_arr = np.arange(totalMin)
+                #totalMin = totalMin-1
+                totalMin = len(time_arr)
+                if f107Def is None:
+                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: Default f10.7 is not set. Update using -f107 flag at execution !!!!!!!!!!'+Color.END)
+                else:
+                    print(Color.DARKCYAN+'\tSetting f10.7 to: %f !!!!!' %(f107Def)+Color.END)
+                    f107min = np.ones(int(totalMin))*f107Def
+                try:
+                    #(time,index,status) = getKpindex.getKpindex(t0Str+"Z",t1Str+"Z",'Kp')
+                    (time, index, status) = client.get_kp_index(starttime=t0Str, endtime=t1Str, index='Kp')
+                    tkp = np.zeros(len(time))
+                    for i in range(len(time)):
+                        tkp[i] = (datetime.datetime.strptime(time[i],fmt+"Z") - t0).days*24.0*60.0 + (datetime.datetime.strptime(time[i],fmt+"Z") - t0).seconds/60
+                    kpmin = np.interp(time_arr,tkp,index)
+                except:
+                    if kpDef is None:
+                        sys.exit(Color.YELLOW+'!!!!!!!!!! Error: Default Kp is not set. Update using -kp flag at execution !!!!!!!!!!'+Color.END)
+                    else:
+                        print(Color.DARKCYAN+'Setting kp to: %f (can be changed with -kp flag at execution) !!!!!' %(kpDef)+Color.END)
+                        kpmin = np.ones(int(totalMin))*kpDef
+    return f107min,kpmin
 
 
 if __name__ == '__main__':
