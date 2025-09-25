@@ -1,5 +1,6 @@
 # Standard modules
 import datetime
+import sys
 import numpy
 from cdasws import CdasWs
 from kaipy.solarWind.OMNI import OMNI
@@ -130,15 +131,26 @@ class ARTEMIS(OMNI):
             'ARTEMIS_P2': ('THC_L2_MERGED', 'XYZ_GSE')
         }
         x_means = {}
+        y_means = {}
         for name, (dataset, var_name) in spacecrafts.items():
             try:
-                _, x, _, _ = self.__get_position(dataset, var_name, start_time_str, end_time_str)
+                _, x, y, _ = self.__get_position(dataset, var_name, start_time_str, end_time_str)
                 x_means[name] = numpy.nanmean(x)
+                y_means[name] = numpy.nanmean(y)
             except Exception as e:
                 print(f"Failed to get position for {name}: {e}")
-                x_means[name] = -numpy.inf  # Ensure failure doesn't select this spacecraft
+                x_means[name] = -numpy.inf
+                y_means[name] = 0.0
         selected = max(x_means, key=x_means.get)
-        print(f"Selected spacecraft: {selected} (Mean X: {x_means[selected]:.2f} RE)")
+        mean_x = x_means[selected]
+        mean_y = y_means[selected]
+        # Calculate MLT (in hours)
+        angle_rad = numpy.arctan2(mean_y, mean_x)
+        mlt = (angle_rad * 12 / numpy.pi) + 12
+        print(f"Selected spacecraft: {selected} (Mean X: {mean_x:.2f} RE, Mean Y: {mean_y:.2f} RE, MLT: {mlt:.2f})")
+        if not (9 <= mlt <= 15):
+            print(f"ERROR: Selected spacecraft {selected} is not in the solar wind (MLT={mlt:.2f} not in [9, 15])")
+            sys.exit(1)
         return selected
 
     def __readData(self, t0,t1):

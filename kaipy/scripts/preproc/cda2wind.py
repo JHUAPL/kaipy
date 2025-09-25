@@ -445,7 +445,8 @@ def main():
             #Calculate Rout in sunward direction from grid
             Rout  = np.sqrt(xx0[-1,0]**2.0  + yy0[-1,0]**2.0) #[Re]
             Re_km    = 6378.1
-            maxVsub  = abs(max(vxSub))
+            vxSub_all = np.concatenate([np.atleast_1d(v) for v in vxSub])
+            maxVsub = np.abs(vxSub_all).max()
             nSubCrit = (Rout*Re_km)/maxVsub/60.0 # mins
             if inSafeMode and (nSub > nSubCrit):
                 printErrMsg("Low Mach number solar wind persists for too long (%d minutes)"%(nSub))
