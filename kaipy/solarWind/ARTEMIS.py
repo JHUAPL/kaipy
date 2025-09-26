@@ -148,8 +148,8 @@ class ARTEMIS(OMNI):
         angle_rad = numpy.arctan2(mean_y, mean_x)
         mlt = (angle_rad * 12 / numpy.pi) + 12
         print(f"Selected spacecraft: {selected} (Mean X: {mean_x:.2f} RE, Mean Y: {mean_y:.2f} RE, MLT: {mlt:.2f})")
-        if not (9 <= mlt <= 15):
-            print(f"ERROR: Selected spacecraft {selected} is not in the solar wind (MLT={mlt:.2f} not in [9, 15])")
+        if not (6 <= mlt <= 18):
+            print(f"ERROR: Selected spacecraft {selected} is not in the solar wind (MLT={mlt:.2f} not in [6, 18])")
             sys.exit(1)
         return selected
 
@@ -293,7 +293,8 @@ class ARTEMIS(OMNI):
         omni_times = omni_time_delta
 
         # Interpolate Total_T to omni_times using shifted times
-        Total_T_intp = numpy.interp(omni_times, shifted_time, Total_T)
+        sorted_args = numpy.argsort(shifted_time) # Necessary to not break the interpolation
+        Total_T_intp = numpy.interp(omni_times, shifted_time[sorted_args], Total_T[sorted_args])
 
 
         # Convert OMNI temperature to eV

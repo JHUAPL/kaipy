@@ -60,3 +60,6 @@ kaipy.egg-info/*
 
 # pytest coverage file
 .coverage
+
+# Testing notebooks directory
+notebooks/
