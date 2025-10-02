@@ -6,6 +6,7 @@ from cdasws import CdasWs
 from kaipy.solarWind.OMNI import OMNI
 from kaipy.solarWind.SolarWind import SolarWind
 from kaipy.kdefs import *
+from scipy.signal import medfilt
 
 class ARTEMIS(OMNI):
     """
@@ -115,7 +116,7 @@ class ARTEMIS(OMNI):
 
         return t, pos[:, 0], pos[:, 1], pos[:, 2]
 
-    def __select_spacecraft(self, start_time_str, end_time_str):
+    def __select_spacecraft(self, start_time_str, end_time_str, spacecrafts):
         """
         Select ARTEMIS B or C based on which has the larger average X position (RE) in GSE coordinates.
 
@@ -126,13 +127,9 @@ class ARTEMIS(OMNI):
         Returns:
             str: Selected spacecraft ('ARTEMIS_P1' for B, 'ARTEMIS_P2' for C).
         """
-        spacecrafts = {
-            'ARTEMIS_P1': ('THB_L2_MERGED', 'XYZ_GSE'),
-            'ARTEMIS_P2': ('THC_L2_MERGED', 'XYZ_GSE')
-        }
         x_means = {}
         y_means = {}
-        for name, (dataset, var_name) in spacecrafts.items():
+        for name, (dataset, var_name, letter) in spacecrafts.items():
             try:
                 _, x, y, _ = self.__get_position(dataset, var_name, start_time_str, end_time_str)
                 x_means[name] = numpy.nanmean(x)
@@ -141,12 +138,13 @@ class ARTEMIS(OMNI):
                 print(f"Failed to get position for {name}: {e}")
                 x_means[name] = -numpy.inf
                 y_means[name] = 0.0
-        selected = max(x_means, key=x_means.get)
+        selected = min(x_means, key=x_means.get)
         mean_x = x_means[selected]
         mean_y = y_means[selected]
         # Calculate MLT (in hours)
         angle_rad = numpy.arctan2(mean_y, mean_x)
         mlt = (angle_rad * 12 / numpy.pi) + 12
+        R = numpy.sqrt(mean_x**2 + mean_y**2)
         print(f"Selected spacecraft: {selected} (Mean X: {mean_x:.2f} RE, Mean Y: {mean_y:.2f} RE, MLT: {mlt:.2f})")
         if not (6 <= mlt <= 18):
             print(f"ERROR: Selected spacecraft {selected} is not in the solar wind (MLT={mlt:.2f} not in [6, 18])")
@@ -195,7 +193,7 @@ class ARTEMIS(OMNI):
             'ARTEMIS_P2': ('THC_L2_MERGED', 'XYZ_GSE', 'c')
         }
         if self.spacecraft is None:
-            self.selected_spacecraft = self.__select_spacecraft(t0r, t1r)
+            self.selected_spacecraft = self.__select_spacecraft(t0r, t1r, spacecrafts)
         else:
             self.selected_spacecraft = self.spacecraft
 
@@ -209,13 +207,20 @@ class ARTEMIS(OMNI):
         if probe is None:
             raise ValueError(f"THEMIS data not available for {self.selected_spacecraft}")
                 
-        status, fgm = cdas.get_data(f'TH{probe.upper()}_L2_FGM', [f'th{probe}_fgs_gsm'], t0r, t1r)
+        status, fgm = cdas.get_data(f'TH{probe.upper()}_L2_FGM', [f'th{probe}_fgs_gsm',f'th{probe}_fgm_fgs_quality'], t0r, t1r)
         fgm_time = fgm[f'th{probe}_fgs_epoch'][:]
+        fgm_qual = fgm[f'th{probe}_fgm_fgs_quality'][:]
 
-        status, mom = cdas.get_data(f'TH{probe.upper()}_L2_MOM', [f'th{probe}_peem_velocity_gsm', f'th{probe}_peem_density', f'th{probe}_peim_t3_mag'], t0r, t1r)
+        status, mom = cdas.get_data(
+            f'TH{probe.upper()}_L2_MOM', 
+            [f'th{probe}_peem_velocity_gsm', f'th{probe}_peem_density', f'th{probe}_peim_t3_mag', 
+             f'th{probe}_peem_data_quality', f'th{probe}_peim_data_quality'],
+               t0r, t1r)
         
         peem_time = mom[f'th{probe}_peem_epoch'][:]
         peim_time = mom[f'th{probe}_peim_epoch'][:]
+        peem_qual = mom[f'th{probe}_peem_data_quality'][:]
+        peim_qual = mom[f'th{probe}_peim_data_quality'][:]
 
         # Load variables
         themis_bfield = f'th{probe}_fgs_gsm'  # Magnetic field in GSM coordinates
@@ -227,6 +232,31 @@ class ARTEMIS(OMNI):
         Themis_Ne = mom[themis_elec]
         Themis_Vel = mom[themis_ivel]
         Thms_temp = mom[themis_ionT]
+
+        # Mask bad data
+        mask = (fgm_qual != 0)
+        ThemisB[mask, :] = np.nan
+
+        mask = (peim_qual != 0)
+        Thms_temp[mask] = np.nan
+        Thms_temp[Thms_temp < 0] = np.nan
+
+        mask = (peem_qual != 0)
+        Themis_Vel[mask, 0] = np.nan
+        Themis_Vel[mask, 1] = np.nan
+        Themis_Vel[mask, 2] = np.nan
+        Themis_Ne[mask] = np.nan
+
+        def extract_scalar(v):
+            if v is None:
+                return np.nan
+            if isinstance(v, (list, np.ndarray)):
+                if len(v) == 0:
+                    return np.nan
+                return float(v[0])
+            return float(v)
+        #tmp = np.array([extract_scalar(v) for v in Themis_Vel[:,0]], dtype=float)
+        tmp2 = self.despike(Themis_Vel[:,0], window_size=19)
 
         status,fOMNI = cdas.get_data(
            'OMNI_HRO_1MIN',
@@ -264,6 +294,7 @@ class ARTEMIS(OMNI):
         by = numpy.interp(interp_to_time, fgm_time_delta, ThemisB[:, 1])
         bz = numpy.interp(interp_to_time, fgm_time_delta, ThemisB[:, 2])
         vx = numpy.interp(interp_to_time, peem_time_delta, Themis_Vel[:, 0])
+        #vx = numpy.interp(interp_to_time, peem_time_delta, tmp2)
         vy = numpy.interp(interp_to_time, peem_time_delta, Themis_Vel[:, 1])
         vz = numpy.interp(interp_to_time, peem_time_delta, Themis_Vel[:, 2])
         n = numpy.interp(interp_to_time, peem_time_delta, Themis_Ne)
@@ -289,13 +320,14 @@ class ARTEMIS(OMNI):
         # Calculate total temperature from THEMIS ion temperature
         Total_T = numpy.sqrt(numpy.sum(numpy.square(numpy.array(Thms_temp)), axis=1))
 
+        # Sort shifted_time and Total_T together
+        sort_idx = numpy.argsort(shifted_time)
+
         # Interpolate OMNI temperature to 1-second grid
         omni_times = omni_time_delta
 
-        # Interpolate Total_T to omni_times using shifted times
-        sorted_args = numpy.argsort(shifted_time) # Necessary to not break the interpolation
-        Total_T_intp = numpy.interp(omni_times, shifted_time[sorted_args], Total_T[sorted_args])
-
+        # Interpolate Total_T to omni_times using sorted shifted_time
+        Total_T_intp = numpy.interp(omni_times, shifted_time[sort_idx], Total_T[sort_idx])
 
         # Convert OMNI temperature to eV
         Omni_temp_ev = oT / 11604  # Kelvin to eV
@@ -546,6 +578,27 @@ class ARTEMIS(OMNI):
         """
         diff = t1 - startDate
         return diff.total_seconds()
+    
+    def despike(self, data, threshold=5, window_size=11):
+        """
+        Despike a 1D array by replacing values that deviate from the median filter by more than threshold*std.
+        
+        Parameters:
+            data (np.ndarray): Input 1D array (e.g., themis_ne).
+            threshold (float): Number of standard deviations for spike detection.
+            window_size (int): Window size for the median filter (should be odd).
+        
+        Returns:
+            np.ndarray: Despiked array.
+        """
+        data = np.array(data)
+        med = medfilt(data, kernel_size=window_size)
+        diff = np.abs(data - med)
+        std = np.nanstd(data)
+        spikes = diff > (threshold * std)
+        despiked = data.copy()
+        despiked[spikes] = med[spikes]
+        return despiked
 
     def main():
         import doctest
