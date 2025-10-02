@@ -146,8 +146,8 @@ class ARTEMIS(OMNI):
         mlt = (angle_rad * 12 / numpy.pi) + 12
         R = numpy.sqrt(mean_x**2 + mean_y**2)
         print(f"Selected spacecraft: {selected} (Mean X: {mean_x:.2f} RE, Mean Y: {mean_y:.2f} RE, MLT: {mlt:.2f})")
-        if not (7 <= mlt <= 17) or R <= 20:
-            print(f"ERROR: Selected spacecraft {selected} is not in the solar wind (MLT={mlt:.2f} not in [7, 17] or R={R:.2f} <= 20 RE)")
+        if not (6 <= mlt <= 18):
+            print(f"ERROR: Selected spacecraft {selected} is not in the solar wind (MLT={mlt:.2f} not in [6, 18])")
             sys.exit(1)
         return selected
 
