@@ -6,9 +6,14 @@ from kaipy.kdefs import *
 # 3rd party
 import numpy
 from cdasws import CdasWs
-from pyspedas import kyoto
 from pytplot import get_data
 from urllib.request import urlopen
+try:
+    # Try the newer import path first (for recent pyspedas versions)
+    from pyspedas.projects import kyoto
+except ImportError:
+    # Fall back to the older import path
+    from pyspedas import kyoto
 
 # Standard
 import datetime
