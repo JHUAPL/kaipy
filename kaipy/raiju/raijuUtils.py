@@ -128,6 +128,35 @@ def getVar(grp: h5.Group, varName: str, mask:bool=None, broadcast_dims=None) -> 
         print("Error: {} not in keys".format(varName))
         return None
 
+
+def getSpcMomentMaxes(raiI: RAIJUInfo) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+
+    maxDen   = np.zeros(raiI.nSpc)
+    maxPress = np.zeros(raiI.nSpc)
+    maxPress_step = np.zeros(raiI.nSpc,dtype=int)
+    maxDen_step   = np.zeros(raiI.nSpc,dtype=int)
+
+    with h5.File(raiI.fname, 'r') as f5:
+        s0 = f5[raiI.stepStrs[0]]
+        if 'spc_maxDen' not in s0.keys():
+            maxDen[:] = -1
+            maxPress[:] = -1
+            maxDen_step[:] = -1
+            maxPress_step[:] = -1
+            return maxDen, maxPress, maxDen_step, maxPress_step
+        for n in range(raiI.Nt):
+            s5 = f5[raiI.stepStrs[n]]
+            s_maxDen   = s5['spc_maxDen'  ][:]
+            s_maxPress = s5['spc_maxPress'][:]
+            for s in range(raiI.nSpc):
+                if s_maxDen[s] > maxDen[s]: 
+                    maxDen[s] = s_maxDen[s]
+                    maxDen_step[s] = n
+                if s_maxPress[s] > maxPress[s]:
+                    maxPress[s] = s_maxPress[s]
+                    maxPress_step[s] = n
+    return maxDen, maxPress, maxDen_step, maxPress_step
+
 #------
 # Species helpers
 #------
@@ -237,5 +266,66 @@ def etak2Den(etak, bVol):
 
     return (etak*1.0E-9)/bVol  # [#/cc]
 
+
+def intensity2eta(intensity: np.ndarray, bvol_in: np.ndarray, spc: SpeciesInfo):
+
+    sclIntens = 1.e-4*np.sqrt(kd.ev2J/(8.0*kd.dalton))/np.pi
+    alamc   = np.abs(spc.alami[:-1] + spc.alami[1:])/2.0
+    lamdiff = np.abs(spc.alami[:-1] - spc.alami[1:])
+
+    # Sizing
+    print(type(bvol_in))
+    if isinstance(bvol_in,(np.ndarray, np.ma.MaskedArray)) and bvol_in.ndim==2:
+        bvol = np.expand_dims(bvol_in, axis=2)
+        bvol = np.broadcast_to(bvol, intensity.shape)
+    else:
+        bvol = bvol_in
+
+    eta = intensity/sclIntens*np.sqrt(spc.amu)/np.sqrt(alamc)*lamdiff*bvol**(2./3.)
+    return eta
+
+
+def eta2intensity(eta: np.ndarray, bvol_in: np.ndarray, spc: SpeciesInfo):
+
+    sclIntens = 1.e-4*np.sqrt(kd.ev2J/(8.0*kd.dalton))/np.pi
+    alamc   = np.abs(spc.alami[:-1] + spc.alami[1:])/2.0
+    lamdiff = np.abs(spc.alami[:-1] - spc.alami[1:])
+
+    # Sizing
+    print(type(bvol_in))
+    if isinstance(bvol_in,(np.ndarray, np.ma.MaskedArray)) and bvol_in.ndim==2:
+        bvol = np.expand_dims(bvol_in, axis=2)
+        bvol = np.broadcast_to(bvol, intensity.shape)
+    else:
+        bvol = bvol_in
+
+    intensity = eta*sclIntens/np.sqrt(spc.amu)*np.sqrt(alamc)/lamdiff*bvol**(-2./3.)
+    return intensity
+
+
+def calcDPS(press, bvol, brCC, areaCC, rp_m, ri_m):
+    """
+    press = SpcEta2Press(spc, eta(i,j,spc%kStart:spc%kEnd), bvol_cc(i,j))  ! [nPa]
+    energyDen = (press*1.0D-9) * (bVol_cc(i,j)*Model%planet%rp_m*1.0D9) * (Grid%Brcc(i,j)*1.0D-9)/kev2J  ! p[J/m^3] * bVol[m/T] * B[T]  = [J/m^2] * keV/J = [keV/m^2]
+    energy = energyDen*(Grid%areaCC(i,j)*Model%planet%ri_m**2) !  [keV/m^2]* Re^2[m^2] = [keV]
+    dpsdst = dpsdst - 4.2*(1.0D-30)*energy  ! [nT]
+    """
+
+    energyDen = (press*1e-9) * (bvol*rp_m*1e9) * (brCC*1e-9)/kd.kev2J  # p[J/m^3] * bVol[m/T] * B[T]  = [J/m^2] * keV/J = [keV/m^2]
+    energy = energyDen*areaCC*ri_m**2  # [keV/m^2]* Re^2[m^2] = [keV]
+    dpsdst = -4.2*(1e-30)*energy  # [nT]
+    return dpsdst
+
 # TODO:
 #   Calc vcorot, vgc, veffective
+
+
+def calcVeff(potE, potCorot, bVol, alamc):
+    """
+    potE [kV]
+    potCorot [kV]
+    bVol [nT/Rp]
+    alamc [eV*(Rx/nT)^(2/3)]
+    """
+
+    return potE + potCorot + alamc*1e-3*bVol**(-2./3.)  # [kV]

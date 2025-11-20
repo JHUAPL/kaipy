@@ -40,6 +40,7 @@ domain_opts = ["ACTIVE", "BUFFER"]
 default_domain="ACTIVE"
 default_ncpus = 1
 default_start = 1
+default_runopt = False
 
 def get_bVol_dipole(f5):
     colats = ru.getVar(f5,'X')  # [rad]
@@ -122,11 +123,33 @@ def create_command_line_parser():
         help="Don't display branch/hash info (default: %(default)s)"
     )
     parser.add_argument(
+        '-runopt', action='store_true', default=False,
+        help="Optimize plots for this specific run (default: %(default)s)"
+    )
+    parser.add_argument(
         '--ncpus', type=int, default=default_ncpus,
         help="Number of threads for parallel vid (default: %(default)s)"
     )
-
+    
     return parser
+
+
+def genMomentNorms(raiI, config):
+
+    # Defaults
+    config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 50, doLog=False)
+    config['norm_pressProton'] = kv.genNorm(0.5e-1, 20, doLog=False)
+
+    if config['doRunOpt']:
+        if config['doVerbose']: print("Finding max density and pressures")
+        maxDen, maxPress, maxDen_step, maxPress_step = ru.getSpcMomentMaxes(raiI)
+        if maxDen[0] == -1:
+            return  # Older run, doesn't have max moment info. Stick with defaults
+        spcIdx_p = ru.spcIdx(raiI.species, ru.flavs_s['HOTP'])
+        spcIdx_e = ru.spcIdx(raiI.species, ru.flavs_s['HOTE'])
+        config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_e], doLog=False)
+        config['norm_pressProton'] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_p], doLog=False)
+        
 
 def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
 
@@ -135,11 +158,12 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
 
     fgSize = (13,7)
     eqBnds = [-15,10,-10,10]
-    norm_press = kv.genNorm(05e-2,50,doLog=False)
+    norm_pressProton = config['norm_pressProton']
+    norm_pressEle    = config['norm_pressEle']
     norm_den   = kv.genNorm(0,10, doLog=False)
     norm_bvol = kv.genNorm(1e-4,1e0,doLog=True)
     norm_diff_bvol = kv.genNorm(-1e2,1e2,doSymLog=True)
-    norm_ent  = kv.genNorm(1e-4,0.5,doLog=True)
+    norm_ent  = kv.genNorm(1e-4,0.3,doLog=False)
     norm_wimag = kv.genNorm(0,1,doLog=False)
     norm_bMin = kv.genNorm(0.1,1000,doLog=True)
     norm_Tb = kv.genNorm(0,180,doLog=False)
@@ -147,7 +171,7 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
     cmap_diff = 'RdBu_r'
     cmap_press = cmr.lilac
     cmap_bvol = cmr.dusk
-    cmap_ent = 'gist_earth'
+    cmap_ent = 'terrain'
 
     tickIn_pad = -15
 
@@ -163,10 +187,10 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
         axs.append(axRow)
 
     axCol = axs[0]
-    kv.genCB(axCol[0], norm_press, "Proton Pressure [nPa]",cmap_press)
+    kv.genCB(axCol[0], norm_pressProton, "Proton Pressure [nPa]",cmap_press)
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
-    kv.genCB(axCol[3], norm_press, "Electron Pressure [nPa]",cmap_press)
+    kv.genCB(axCol[3], norm_pressEle   , "Electron Pressure [nPa]",cmap_press)
     axCol = axs[1]
     kv.genCB(axCol[0], norm_den, "Proton Density [#/cc]")
     axCol[0].xaxis.set_ticks_position("top")
@@ -244,9 +268,9 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
         levels_pot = np.arange(-250, 255, 5)
 
         axCol = axs[0]
-        rv.plotXYMin(axCol[1], xmin, ymin, press_p,norm=norm_press,bnds=eqBnds,cmap=cmap_press)
+        rv.plotXYMin(axCol[1], xmin, ymin, press_p,norm=norm_pressProton,bnds=eqBnds,cmap=cmap_press)
         axCol[1].contour(xmin, ymin, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
-        rv.plotXYMin(axCol[2], xmin, ymin, press_e,norm=norm_press,bnds=eqBnds,cmap=cmap_press)
+        rv.plotXYMin(axCol[2], xmin, ymin, press_e,norm=norm_pressEle   ,bnds=eqBnds,cmap=cmap_press)
         axCol[2].contour(xmin, ymin, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
 
         axCol = axs[1]
@@ -341,6 +365,7 @@ def main():
         "noHash"     : args.nohash,
         "nCPU"       : args.ncpus,
         "nStart"     : args.ns,
+        "doRunOpt"   : args.runopt,
     }
     print(config)
 
@@ -348,6 +373,8 @@ def main():
                         config['id']+".raiju.h5")
     raiI = ru.RAIJUInfo(fname,useTAC=True)
     if (config['doVerbose']): raiI.printStepInfo()
+
+    genMomentNorms(raiI, config)
 
     # Determine plot time
     if config['utPlt'] != default_ut:
