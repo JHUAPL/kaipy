@@ -184,15 +184,17 @@ def FetchSMData(user, start, numofdays, savefolder, badfrac=0.1, nanflags=True, 
 
                     # get rid of data if too many bad values
                     if np.sum(quickvals>999990.0) >= badfrac*len(quickvals):
-                        badindex.append(False)
-                        #print(iii, "BAD")
                         if np.shape(A)[0] == 0:
                             A = np.array(['BAD'] * numofdays * 1440)
+                        idx_stage = np.zeros(len(A), dtype = bool)
                     else:
-                        badindex.append(True)
+                        idx_stage = np.ones(len(A), dtype = bool)
 
                     STATUS.append(status)
-                    master.append(A)
+                    for item in A:
+                        master.append(item)
+                    for item in idx_stage:
+                        badindex.append(item)
                 else:
                     STATUS.append(status)
                     badindex.append(False)
