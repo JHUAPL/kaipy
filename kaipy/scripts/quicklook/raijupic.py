@@ -388,7 +388,7 @@ def main():
     if not config['noHash']:
         config['branch'] = kh5.GetBranch(fname)
         config['hash'] = kh5.GetHash(fname)
-    print("Plotting RAIJU step {} (t={}, UT={})".format(config['nPlt'],raiI.times[config['nPlt']], raiI.UTs[config['nPlt']]))
+    print("Plotting RAIJU step {} (t={}, UT={})".format(raiI.steps[config['nPlt']],raiI.times[config['nPlt']], raiI.UTs[config['nPlt']]))
 
     makeSuperPlot(raiI, config)
 

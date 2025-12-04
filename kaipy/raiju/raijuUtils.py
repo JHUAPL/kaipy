@@ -78,10 +78,19 @@ class RAIJUInfo(kh5.H5Info):
         
         self.species = []
         with h5.File(h5fname) as f5:
+            self.isRestart = self._checkIsRestart(f5)
+            
             # Spatial info
-            Ni_corner, Nj_corner = getVar(f5, 'X').shape
-            self.Ni = Ni_corner - 1
-            self.Nj = Nj_corner - 1
+            if not self.isRestart:
+                Ni_corner, Nj_corner = getVar(f5, 'X').shape
+                self.Ni = Ni_corner - 1
+                self.Nj = Nj_corner - 1
+            else:
+                Ni_corner = getVar(f5, 'ShellGrid/theta').shape[0]
+                Nj_corner = getVar(f5, 'ShellGrid/phi').shape[0]
+                self.Ni = Ni_corner - 1
+                self.Nj = Nj_corner - 1
+                
 
             # Species things
             for spc_key in f5['Species'].keys():
@@ -103,6 +112,14 @@ class RAIJUInfo(kh5.H5Info):
         if idx == -1:
             return None
         return self.species[idx]
+    
+
+    def _checkIsRestart(self, f5):
+        if (self.Nt == 0 and 'State' in f5.keys()):
+            return True
+        else:
+            return False
+
 
 
             
