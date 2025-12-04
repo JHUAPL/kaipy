@@ -255,13 +255,27 @@ def main():
         filename = args.fn
         doBs = True
 
-        print("Working with OMNIW algorithm")
+        print("Working with OMNI-Wind algorithm")
         # Read the solar wind data into 'sw' object and interpolate over the bad data.
         sw = eval('kaipy.solarWind.'+fileType+'.'+fileType2)(filename,t0,t1)
         if filename is None:
             filename = 'OMNIW'
         else:
             filename = 'OMNIW_'+filename
+
+    elif (obs == 'OMNIA'):
+        fileType = 'OMNI'
+        fileType2 = 'OMNIA'
+        filename = args.fn
+        doBs = True
+
+        print("Working with OMNI-ACE algorithm")
+        # Read the solar wind data into 'sw' object and interpolate over the bad data.
+        sw = eval('kaipy.solarWind.'+fileType+'.'+fileType2)(filename,t0,t1)
+        if filename is None:
+            filename = 'OMNIA'
+        else:
+            filename = 'OMNIA_'+filename
 
     elif (obs == 'ARTEMIS'):
         fileType = 'ARTEMIS'
