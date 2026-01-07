@@ -78,10 +78,19 @@ class RAIJUInfo(kh5.H5Info):
         
         self.species = []
         with h5.File(h5fname) as f5:
+            self.isRestart = self._checkIsRestart(f5)
+            
             # Spatial info
-            Ni_corner, Nj_corner = getVar(f5, 'X').shape
-            self.Ni = Ni_corner - 1
-            self.Nj = Nj_corner - 1
+            if not self.isRestart:
+                Ni_corner, Nj_corner = getVar(f5, 'X').shape
+                self.Ni = Ni_corner - 1
+                self.Nj = Nj_corner - 1
+            else:
+                Ni_corner = getVar(f5, 'ShellGrid/theta').shape[0]
+                Nj_corner = getVar(f5, 'ShellGrid/phi').shape[0]
+                self.Ni = Ni_corner - 1
+                self.Nj = Nj_corner - 1
+                
 
             # Species things
             for spc_key in f5['Species'].keys():
@@ -103,6 +112,14 @@ class RAIJUInfo(kh5.H5Info):
         if idx == -1:
             return None
         return self.species[idx]
+    
+
+    def _checkIsRestart(self, f5):
+        if (self.Nt == 0 and 'State' in f5.keys()):
+            return True
+        else:
+            return False
+
 
 
             
@@ -111,6 +128,38 @@ class RAIJUInfo(kh5.H5Info):
 #------
 # Data handlers
 #------
+
+def getGrid(grp: h5.Group, gridData:dict = None) -> dict:
+    if gridData is None:
+        gridData = {}
+
+    # Root iono grid first
+    if "ionoTh" not in gridData.keys():
+        f5 = grp.file
+        nGhosts_n = f5['Grid/ShellGrid'].attrs['nGhosts_n']
+        nGhosts_s = f5['Grid/ShellGrid'].attrs['nGhosts_s']
+        nGhosts_e = f5['Grid/ShellGrid'].attrs['nGhosts_e']
+        nGhosts_w = f5['Grid/ShellGrid'].attrs['nGhosts_w']
+        gridData['ionoTh_ghosts'] = f5['Grid/ShellGrid']['theta']
+        gridData['ionoPh_ghosts'] = f5['Grid/ShellGrid']['phi'  ]
+        gridData['ionoTh'] = gridData['ionoTh_ghosts'][nGhosts_n:-nGhosts_s]
+        gridData['ionoPh'] = gridData['ionoPh_ghosts'][nGhosts_w:-nGhosts_e]
+        gridData['ionoTh_cc'] = kt.to_center1D(gridData['ionoTh'])
+        gridData['ionoPh_cc'] = kt.to_center1D(gridData['ionoPh'])
+        gridData['ionoTh_deg'] = gridData['ionoTh']*180/np.pi
+        gridData['ionoPh_deg'] = gridData['ionoPh']*180/np.pi
+        gridData['ionoTh_deg_cc'] = kt.to_center1D(gridData['ionoTh_deg'])
+        gridData['ionoPh_deg_cc'] = kt.to_center1D(gridData['ionoPh_deg'])
+
+    # Now bmin surface if we were given a Step group
+    if 'xmin' in grp.keys():
+        gridData['xmin'] = getVar(grp, 'xmin')
+        gridData['ymin'] = getVar(grp, 'ymin')
+        gridData['xmin_cc'] = kt.to_center2D(gridData['xmin'])
+        gridData['ymin_cc'] = kt.to_center2D(gridData['ymin'])
+
+    return gridData
+
 
 def getVar(grp: h5.Group, varName: str, mask:bool=None, broadcast_dims=None) -> np.ndarray:
     """ Get vars from h5 file this way so that we're sure everyone agrees on type and shape
@@ -178,8 +227,10 @@ def getSpcFromNkArr():
 def getMask(s5, dom="ACTIVE"):
     # s5 = step#X group object
 
-    mask = getVar(s5, 'active') != domain[dom]
-        # Only include domain specified by caller
+    if dom in domain:
+        mask = getVar(s5, 'active') != domain[dom]
+    elif dom in topo:
+        mask = getVar(s5, 'topo') != topo[dom]
     return mask
 
 
@@ -329,3 +380,84 @@ def calcVeff(potE, potCorot, bVol, alamc):
     """
 
     return potE + potCorot + alamc*1e-3*bVol**(-2./3.)  # [kV]
+
+
+def calcFTE(s5: h5.Group, mask=None) -> np.ndarray:
+    """
+    Calculate flux tube entropy [nPa * (Rp/nT))**(5/3)] for given step
+    """
+    press_all = getVar(s5, 'Pressure', mask=mask, broadcast_dims=(2,))
+    bvol_cc   = kt.to_center2D(getVar(s5, 'bVol'))
+
+    entropy = press_all[:,:,0]*bvol_cc**(5./3.)
+    return entropy
+
+
+def mltSliceVar_iono(ionoPhi, var, mlt1, mlt2):
+    """
+    Slice given var between provided MLTs in ionosphere projection
+    ionoPhi should be same dimensions as var
+    """
+
+    if (np.max(ionoPhi) < 2.2*np.pi):
+        angleUnit = np.pi
+    else:
+        angleUnit = 180
+        
+
+    phi1 = ((mlt1 + 12)%24) *angleUnit/12
+    phi2 = ((mlt2 + 12)%24) *angleUnit/12
+    i1 = int(np.abs(ionoPhi - phi1).argmin())
+    i2 = int(np.abs(ionoPhi - phi2).argmin())
+    if (i2 >= i1):
+        return var[:,i1:i2+1]
+    else:
+        # Then we are going across the periodic boundary, gotta wrap
+        Ni, Nj = var.shape
+        # https://stackoverflow.com/questions/17739543/wrapping-around-slices-in-python-numpy
+        indices = range(i1,Nj+i2)
+        var_out = var.take(indices, axis=1, mode='wrap')
+
+        return var_out
+
+
+def mltAvg_eq(xmin, ymin, ionoPh, var, mlt1=18, mlt2=6, rMin=1.5, rMax=10, dR = 0.5, nGoodMin=5):
+    """
+        MLT-average variable as a function of equatorial radius between mlt1 and mlt2
+        xmin, ymin, var expected to be the same size
+        var assumed to already be masked to remove bad cells
+        nGoodMin is minimum number of cells for given bin to be considered valid
+    """
+    assert xmin.shape==ymin.shape, "grid arrays are not the same shape"
+    assert xmin.shape==var.shape , "var array is not the same shape as grid"
+
+    var_slc  = mltSliceVar_iono(ionoPh, var, mlt1, mlt2)
+    xmin_slc = mltSliceVar_iono(ionoPh, xmin, mlt1, mlt2)
+    ymin_slc = mltSliceVar_iono(ionoPh, ymin, mlt1, mlt2)
+    rmin_slc = np.sqrt(xmin_slc**2+ymin_slc**2)
+    # Make our radius grid and mltavg output
+    rCorners = np.arange(rMin, rMax+dR, dR)
+    nCells = len(rCorners)-1
+    avg_var = np.ma.zeros(nCells)
+    #avg_var.mask=True
+    nGood = np.zeros(nCells)
+
+
+    Ni, Nj = var_slc.shape
+    for i in range(Ni):
+        for j in range(Nj):
+            if var_slc.mask[i,j]:
+                continue
+            r_pnt = rmin_slc[i,j]
+            if r_pnt >= rMin and r_pnt <= rMax:
+                iBin = int((r_pnt - rMin)/dR)
+                nGood[iBin] += 1
+                avg_var.data[iBin] += var_slc[i,j]
+    for n in range(nCells):
+        if nGood[n] >= nGoodMin:
+            avg_var[n] /= nGood[n]
+        else:
+            avg_var[n] = np.ma.masked
+
+    return avg_var, rCorners
+
