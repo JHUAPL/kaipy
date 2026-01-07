@@ -393,9 +393,9 @@ def calcFTE(s5: h5.Group, mask=None) -> np.ndarray:
     return entropy
 
 
-def mltSliceVar(ionoPhi, var, mlt1, mlt2):
+def mltSliceVar_iono(ionoPhi, var, mlt1, mlt2):
     """
-    Slice given var between provided MLTs
+    Slice given var between provided MLTs in ionosphere projection
     ionoPhi should be same dimensions as var
     """
 
@@ -420,4 +420,44 @@ def mltSliceVar(ionoPhi, var, mlt1, mlt2):
 
         return var_out
 
+
+def mltAvg_eq(xmin, ymin, ionoPh, var, mlt1=18, mlt2=6, rMin=1.5, rMax=10, dR = 0.5, nGoodMin=5):
+    """
+        MLT-average variable as a function of equatorial radius between mlt1 and mlt2
+        xmin, ymin, var expected to be the same size
+        var assumed to already be masked to remove bad cells
+        nGoodMin is minimum number of cells for given bin to be considered valid
+    """
+    assert xmin.shape==ymin.shape, "grid arrays are not the same shape"
+    assert xmin.shape==var.shape , "var array is not the same shape as grid"
+
+    var_slc  = mltSliceVar_iono(ionoPh, var, mlt1, mlt2)
+    xmin_slc = mltSliceVar_iono(ionoPh, xmin, mlt1, mlt2)
+    ymin_slc = mltSliceVar_iono(ionoPh, ymin, mlt1, mlt2)
+    rmin_slc = np.sqrt(xmin_slc**2+ymin_slc**2)
+    # Make our radius grid and mltavg output
+    rCorners = np.arange(rMin, rMax+dR, dR)
+    nCells = len(rCorners)-1
+    avg_var = np.ma.zeros(nCells)
+    #avg_var.mask=True
+    nGood = np.zeros(nCells)
+
+
+    Ni, Nj = var_slc.shape
+    for i in range(Ni):
+        for j in range(Nj):
+            if var_slc.mask[i,j]:
+                continue
+            r_pnt = rmin_slc[i,j]
+            if r_pnt >= rMin and r_pnt <= rMax:
+                iBin = int((r_pnt - rMin)/dR)
+                nGood[iBin] += 1
+                avg_var.data[iBin] += var_slc[i,j]
+    for n in range(nCells):
+        if nGood[n] >= nGoodMin:
+            avg_var[n] /= nGood[n]
+        else:
+            avg_var[n] = np.ma.masked
+
+    return avg_var, rCorners
 
