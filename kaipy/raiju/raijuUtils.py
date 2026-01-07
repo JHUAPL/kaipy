@@ -129,6 +129,38 @@ class RAIJUInfo(kh5.H5Info):
 # Data handlers
 #------
 
+def getGrid(grp: h5.Group, gridData:dict = None) -> dict:
+    if gridData is None:
+        gridData = {}
+
+    # Root iono grid first
+    if "ionoTh" not in gridData.keys():
+        f5 = grp.file
+        nGhosts_n = f5['Grid/ShellGrid'].attrs['nGhosts_n']
+        nGhosts_s = f5['Grid/ShellGrid'].attrs['nGhosts_s']
+        nGhosts_e = f5['Grid/ShellGrid'].attrs['nGhosts_e']
+        nGhosts_w = f5['Grid/ShellGrid'].attrs['nGhosts_w']
+        gridData['ionoTh_ghosts'] = f5['Grid/ShellGrid']['theta']
+        gridData['ionoPh_ghosts'] = f5['Grid/ShellGrid']['phi'  ]
+        gridData['ionoTh'] = gridData['ionoTh_ghosts'][nGhosts_n:-nGhosts_s]
+        gridData['ionoPh'] = gridData['ionoPh_ghosts'][nGhosts_w:-nGhosts_e]
+        gridData['ionoTh_cc'] = kt.to_center1D(gridData['ionoTh'])
+        gridData['ionoPh_cc'] = kt.to_center1D(gridData['ionoPh'])
+        gridData['ionoTh_deg'] = gridData['ionoTh']*180/np.pi
+        gridData['ionoPh_deg'] = gridData['ionoPh']*180/np.pi
+        gridData['ionoTh_deg_cc'] = kt.to_center1D(gridData['ionoTh_deg'])
+        gridData['ionoPh_deg_cc'] = kt.to_center1D(gridData['ionoPh_deg'])
+
+    # Now bmin surface if we were given a Step group
+    if 'xmin' in grp.keys():
+        gridData['xmin'] = getVar(grp, 'xmin')
+        gridData['ymin'] = getVar(grp, 'ymin')
+        gridData['xmin_cc'] = kt.to_center2D(gridData['xmin'])
+        gridData['ymin_cc'] = kt.to_center2D(gridData['ymin'])
+
+    return gridData
+
+
 def getVar(grp: h5.Group, varName: str, mask:bool=None, broadcast_dims=None) -> np.ndarray:
     """ Get vars from h5 file this way so that we're sure everyone agrees on type and shape
     """
@@ -195,8 +227,10 @@ def getSpcFromNkArr():
 def getMask(s5, dom="ACTIVE"):
     # s5 = step#X group object
 
-    mask = getVar(s5, 'active') != domain[dom]
-        # Only include domain specified by caller
+    if dom in domain:
+        mask = getVar(s5, 'active') != domain[dom]
+    elif dom in topo:
+        mask = getVar(s5, 'topo') != topo[dom]
     return mask
 
 
@@ -346,3 +380,51 @@ def calcVeff(potE, potCorot, bVol, alamc):
     """
 
     return potE + potCorot + alamc*1e-3*bVol**(-2./3.)  # [kV]
+
+
+def calcFTE(s5: h5.Group, mask=None) -> np.ndarray:
+    """
+    Calculate flux tube entropy [nPa * (Rp/nT))**(5/3)] for given step
+    """
+    press_all = getVar(s5, 'Pressure', mask=mask, broadcast_dims=(2,))
+    bvol_cc   = kt.to_center2D(getVar(s5, 'bVol'))
+
+    entropy = press_all[:,:,0]*bvol_cc**(5./3.)
+    return entropy
+
+
+def mltSliceVar(ionoPhi, var, mlt1, mlt2):
+    """
+    Slice given var between provided MLTs
+    ionoPhi should be same dimensions as var
+    """
+
+    if (np.max(ionoPhi) < 2.2*np.pi):
+        angleUnit = np.pi
+    else:
+        angleUnit = 180
+        
+
+    phi1 = ((mlt1 + 12)%24) *angleUnit/12
+    phi2 = ((mlt2 + 12)%24) *angleUnit/12
+    i1 = int(np.abs(ionoPhi - phi1).argmin())
+    i2 = int(np.abs(ionoPhi - phi2).argmin())
+    if (i2 >= i1):
+        return var[:,i1:i2+1]
+    else:
+        # Then we are going across the periodic boundary, gotta wrap
+        Ni, Nj = var.shape
+        if isinstance(var, np.ma.MaskedArray):
+            var_out = np.ma.zeros((Ni, Nj - i1 + i2))
+        else:
+            var_out = np.zeros((Ni, Nj - i1 + i2))
+
+        var_out[:, :-i2] = var[:,i1:]
+        var_out[:, -i2:] = var[:,:i2]
+        if isinstance(var, np.ma.MaskedArray):
+            var_out.mask[:, :-i2] = var.mask[:,i1:]
+            var_out.mask[:, -i2:] = var.mask[:,:i2]
+
+        return var_out
+
+
