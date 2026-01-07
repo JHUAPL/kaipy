@@ -414,16 +414,9 @@ def mltSliceVar(ionoPhi, var, mlt1, mlt2):
     else:
         # Then we are going across the periodic boundary, gotta wrap
         Ni, Nj = var.shape
-        if isinstance(var, np.ma.MaskedArray):
-            var_out = np.ma.zeros((Ni, Nj - i1 + i2))
-        else:
-            var_out = np.zeros((Ni, Nj - i1 + i2))
-
-        var_out[:, :-i2] = var[:,i1:]
-        var_out[:, -i2:] = var[:,:i2]
-        if isinstance(var, np.ma.MaskedArray):
-            var_out.mask[:, :-i2] = var.mask[:,i1:]
-            var_out.mask[:, -i2:] = var.mask[:,:i2]
+        # https://stackoverflow.com/questions/17739543/wrapping-around-slices-in-python-numpy
+        indices = range(i1,Nj+i2)
+        var_out = var.take(indices, axis=1, mode='wrap')
 
         return var_out
 
