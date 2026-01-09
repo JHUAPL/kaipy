@@ -21,6 +21,8 @@ from concurrent.futures import ProcessPoolExecutor
 import kaipy.kaiTools as kt
 import kaipy.kaiViz as kv
 import kaipy.kaiH5 as kh5
+import kaipy.gamera.gampp as gampp
+import kaipy.gamera.magsphere as msph
 import kaipy.raiju.raijuUtils as ru
 import kaipy.raiju.raijuViz as rv
 
@@ -151,7 +153,10 @@ def genMomentNorms(raiI, config):
         config['norm_pressProton'] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_p], doLog=False)
         
 
-def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
+def plot_frame(pairs,varDict, config):
+
+    raiI  = varDict.get("raiI", None)
+    gampp = varDict.get("gampp", None)
 
     iPlt, nPlt = pairs
     f5 = h5.File(raiI.fname,'r')
@@ -318,10 +323,10 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
     # Clean up
     plt.close()
 
-def makeSuperPlot(raiI, config):
+def makeSuperPlot(varDict, config):
 
     if not config['doVid']:
-        plot_frame((0,config['nPlt']),raiI, config)  # keep your original single-frame mode
+        plot_frame((0,config['nPlt']),varDict, config)  # keep your original single-frame mode
         return
 
     # Create the plots in a memory buffer.
@@ -338,7 +343,7 @@ def makeSuperPlot(raiI, config):
     # Pass only necessary lightweight args
     worker = partial(
         plot_frame,
-        raiI=raiI,
+        varDict=varDict,
         config=config
     )
     nCPU = config.get("nCPU", os.cpu_count() or 8)
@@ -369,6 +374,8 @@ def main():
     }
     print(config)
 
+    varDict = {}
+
     fname = os.path.join(config['indir'],
                         config['id']+".raiju.h5")
     raiI = ru.RAIJUInfo(fname,useTAC=True)
@@ -390,7 +397,19 @@ def main():
         config['hash'] = kh5.GetHash(fname)
     print("Plotting RAIJU step {} (t={}, UT={})".format(raiI.steps[config['nPlt']],raiI.times[config['nPlt']], raiI.UTs[config['nPlt']]))
 
-    makeSuperPlot(raiI, config)
+    varDict = {
+        "raiI": raiI
+    }
+
+    # See if we can add gamera data
+    gamType, f0 = gampp.CheckGamDataExists(config['indir'], config['id'])
+    config['doGam'] = gamType is not None
+    if config['doGam']:
+        print("Found GAMERA data")
+        varDict['gampp'] = msph.GamsphPipe(config['indir'], config['id'], doFast=True, doVerbose=False)
+
+
+    makeSuperPlot(varDict, config)
 
 
 if __name__ == "__main__":

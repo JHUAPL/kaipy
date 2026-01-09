@@ -77,10 +77,7 @@ def plotXYMin(Ax: plt.Axes, xmin: np.ndarray, ymin: np.ndarray, var: np.ndarray,
         Ax.set_ylabel('Y [R$_p$]', fontsize=lblsize)
 
     if bnds is not None:
-        #kv.SetAx(bnds,ax=Ax,Adj='datalim')
-        kv.SetAx(bnds,ax=Ax,Adj='datalim')
-        #Ax.set_xlim([bnds[0],bnds[1]])
-        #Ax.set_ylim([bnds[2],bnds[3]])
+        kv.SetAx(bnds,ax=Ax)
 
     kv.addEarth2D(ax=Ax)
     return mp
