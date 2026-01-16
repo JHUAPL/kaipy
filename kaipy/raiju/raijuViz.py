@@ -65,7 +65,7 @@ def plotXYMin(Ax: plt.Axes, xmin: np.ndarray, ymin: np.ndarray, var: np.ndarray,
     """ Simple plot function to show xy bmin projection
         If xBnds or yBnds is not none, it will use x or y bnds and rescale the other so that aspect ratio is 1
     """
-    if (type(xmin)==np.ma.core.MaskedArray):
+    if (type(xmin)==np.ma.MaskedArray):
         mp = Ax.pcolor(xmin, ymin, var, norm=norm, cmap=cmap, shading=shading, rasterized=True)
     else:
         mp = Ax.pcolormesh(xmin, ymin, var, norm=norm, cmap=cmap, shading=shading, rasterized=True)

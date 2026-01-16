@@ -23,6 +23,7 @@ import kaipy.kaiViz as kv
 import kaipy.kaiH5 as kh5
 import kaipy.gamera.gampp as gampp
 import kaipy.gamera.magsphere as msph
+import kaipy.gamera.msphViz as mviz
 import kaipy.raiju.raijuUtils as ru
 import kaipy.raiju.raijuViz as rv
 
@@ -38,11 +39,13 @@ default_vidOut = "qkRaijuVid"
 default_step = -1
 default_ut = -1
 default_nStride = 10
-domain_opts = ["ACTIVE", "BUFFER"]
-default_domain="ACTIVE"
 default_ncpus = 1
 default_start = 1
 default_runopt = False
+domain_opts = ["ACTIVE", "BUFFER"]
+default_domain="ACTIVE"
+projection_opts = ["xy", "sph"]
+default_projection="xy"
 
 def get_bVol_dipole(f5):
     colats = ru.getVar(f5,'X')  # [rad]
@@ -101,8 +104,8 @@ def create_command_line_parser():
         help="Domain to include (always includes active) (default: %(default)s)"
     )
     parser.add_argument(
-        '-diff',action='store_true', default=False,
-        help="Do difference of some quantities from dipole (default: %(default)s)"
+        '-proj', choices=projection_opts, default=default_projection,
+        help="Projection to equator (default: %(default)s)"
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", default=False,
@@ -139,8 +142,8 @@ def create_command_line_parser():
 def genMomentNorms(raiI, config):
 
     # Defaults
-    config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 50, doLog=False)
-    config['norm_pressProton'] = kv.genNorm(0.5e-1, 20, doLog=False)
+    config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 100, doLog=False)
+    config['norm_pressProton'] = kv.genNorm(0.5e-1, 100, doLog=False)
 
     if config['doRunOpt']:
         if config['doVerbose']: print("Finding max density and pressures")
@@ -151,32 +154,50 @@ def genMomentNorms(raiI, config):
         spcIdx_e = ru.spcIdx(raiI.species, ru.flavs_s['HOTE'])
         config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_e], doLog=False)
         config['norm_pressProton'] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_p], doLog=False)
-        
+
 
 def plot_frame(pairs,varDict, config):
 
-    raiI  = varDict.get("raiI", None)
-    gampp = varDict.get("gampp", None)
-
     iPlt, nPlt = pairs
+    raiI  = varDict.get("raiI", None)
+
+    if config['doGam']:
+        gampp = varDict.get("gampp", None)
+        ut = raiI.UTs[nPlt]
+        iUT_gam = np.abs(np.array(gampp.UT) - ut).argmin()
+        if np.abs((gampp.UT[iUT_gam] - ut).total_seconds()) > 60:
+            doGam_step = False
+        else:
+            doGam_step = True
+            iUT_gam = gampp.sids[iUT_gam]
+        
+
+
     f5 = h5.File(raiI.fname,'r')
 
     fgSize = (13,7)
-    eqBnds = [-15,10,-10,10]
+    #eqBnds = [-15,10,-10,10]
+    eqBnds = [-15,12.5,-12.5,12.5]
     norm_pressProton = config['norm_pressProton']
     norm_pressEle    = config['norm_pressEle']
     norm_den   = kv.genNorm(0,10, doLog=False)
+    norm_psphDen = kv.genNorm(0.1, 1000, doLog=True)
     norm_bvol = kv.genNorm(1e-4,1e0,doLog=True)
-    norm_diff_bvol = kv.genNorm(-1e2,1e2,doSymLog=True)
+    norm_temp = kv.genNorm(1, 80,doLog=False)
+    norm_dBz = kv.genNorm(mviz.dbMax)
     norm_ent  = kv.genNorm(1e-4,0.3,doLog=False)
     norm_wimag = kv.genNorm(0,1,doLog=False)
-    norm_bMin = kv.genNorm(0.1,1000,doLog=True)
+    norm_srcDT = kv.genNorm(5, 20, doLog=False)
     norm_Tb = kv.genNorm(0,180,doLog=False)
 
     cmap_diff = 'RdBu_r'
+    cmap_dBz  = mviz.dbCM
+    cmap_srcDT = 'viridis'
     cmap_press = cmr.lilac
     cmap_bvol = cmr.dusk
     cmap_ent = 'terrain'
+    cmap_temp = cmr.ember
+    cmap_psphDen = cmr.nuclear
 
     tickIn_pad = -15
 
@@ -197,34 +218,34 @@ def plot_frame(pairs,varDict, config):
     axCol[0].xaxis.set_label_position("top")
     kv.genCB(axCol[3], norm_pressEle   , "Electron Pressure [nPa]",cmap_press)
     axCol = axs[1]
-    kv.genCB(axCol[0], norm_den, "Proton Density [#/cc]")
+    #kv.genCB(axCol[0], norm_den, "Proton Density [#/cc]")
+    kv.genCB(axCol[0], norm_temp, "Proton Temperature [keV]", cM = cmap_temp)
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
-    kv.genCB(axCol[3], norm_den, "Electron Density [#/cc]")
+    #kv.genCB(axCol[3], norm_den, "Electron Density [#/cc]")
+    kv.genCB(axCol[3], norm_temp, "Electron Temperature [keV]", cM = cmap_temp)
     axCol = axs[2]
-    if config['doDiff']:
-        bVol_dipole = get_bVol_dipole(f5)
-        bVol_dip_cc = kt.to_center2D(bVol_dipole)
-        kv.genCB(axCol[0], norm_diff_bvol, "(V-V$_d$)/V$_d$",cM=cmap_diff)
-    else:
-        kv.genCB(axCol[0], norm_bvol, "bVol",cmap_bvol)
+    kv.genCB(axCol[0], norm_psphDen, "Plasmasphere Density [#/cc]",cmap_psphDen)
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
     kv.genCB(axCol[3], norm_ent , "Flux tube entropy",cmap_ent)
     axCol = axs[3]
-    kv.genCB(axCol[0], norm_wimag, "wIMAG")
     #kv.genCB(axCol[0], norm_bMin, "bMin [nT]")
+    #kv.genCB(axCol[3], norm_Tb, "Tbounce [s]")
+    if config['doGam']:
+        kv.genCB(axCol[0], norm_dBz, "dBz [nT]",cmap_dBz)
+        kv.genCB(axCol[3], norm_srcDT, "MHD ingestion timescale [s]", cmap_srcDT)
+    else:
+        kv.genCB(axCol[0], norm_bvol, "bVol",cmap_bvol)
+        kv.genCB(axCol[3], norm_wimag, "wIMAG")
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
-    kv.genCB(axCol[3], norm_Tb, "Tbounce [s]")
-
 
     def fillPlots(nPlt):
         for iRow in range(1,nRows-1):
             for iCol in range(nCols):
                 axs[iCol][iRow].clear()
         if raiI.stepStrs[nPlt] == "Step#0":
-            print("WE HAVE ZERO????", nPlt, raiI.stepStrs[nPlt])
             return
         s5 = f5[raiI.stepStrs[nPlt]]
         # H+  press | H+ den  | bVol    | wIMAG
@@ -243,12 +264,30 @@ def plot_frame(pairs,varDict, config):
         ymin = ru.getVar(s5,'ymin')
         xmincc = kt.to_center2D(xmin)
         ymincc = kt.to_center2D(ymin)
+
+        if config['projection']=='xy':
+            xmin_plot = xmin
+            ymin_plot = ymin
+            xmincc_plot = xmincc
+            ymincc_plot = ymincc
+        elif config['projection']=="sph":
+            zmin = ru.getVar(s5,'zmin')
+            rmin = np.sqrt(xmin**2 + ymin**2)
+            rad = np.linalg.norm(np.array((xmin, ymin, zmin)), axis=0)
+            xmin_plot = np.ma.masked_where(rmin == 0, xmin*rad/rmin)
+            ymin_plot = np.ma.masked_where(rmin == 0, ymin*rad/rmin)
+            xmincc_plot = kt.to_center2D(xmin_plot)
+            ymincc_plot = kt.to_center2D(ymin_plot)
+
+
         topo = ru.getVar(s5,'topo')
         active = ru.getVar(s5,'active')
         if config['domain'] == "ACTIVE":
             mask_cc = active != ru.domain['ACTIVE']
+            mask_grid = ru.getMask_cornerByCellCondition(s5, active == ru.domain['ACTIVE'])
         elif config['domain'] == "BUFFER":
-            mask_cc = active != ru.domain['INACTIVE']
+            mask_cc = active == ru.domain['INACTIVE']
+            mask_grid = ru.getMask_cornerByCellCondition(s5, active != ru.domain['INACTIVE'])
         mask_corner = topo==ru.topo['OPEN']
         press_all = ru.getVar(s5,'Pressure',mask=mask_cc,broadcast_dims=(2,))
         den_all   = ru.getVar(s5,'Density'  ,mask=mask_cc,broadcast_dims=(2,))
@@ -263,6 +302,9 @@ def plot_frame(pairs,varDict, config):
         pot_iono  = ru.getVar(s5, 'pot_iono' , mask=mask_corner)
         pot_total = pot_corot + pot_iono
 
+        xmin_grid = np.ma.masked_where(mask_grid, xmin_plot)
+        ymin_grid = np.ma.masked_where(mask_grid, ymin_plot)
+
         press_p = press_all[:,:,spcIdx_p+1]  # First slot is bulk
         press_e = press_all[:,:,spcIdx_e+1]
         den_p = den_all[:,:,spcIdx_p+1]
@@ -272,33 +314,59 @@ def plot_frame(pairs,varDict, config):
         levels_psphDen = [1,10,100,1000]
         levels_pot = np.arange(-250, 255, 5)
 
+        tempMask_p = np.logical_or(den_p < 0.1, press_p < 0.1)
+        tempMask_e = np.logical_or(den_e < 0.1, press_e < 0.1)
+        temp_p = np.ma.masked_where(tempMask_p, 6.25*press_p/den_p)
+        temp_e = np.ma.masked_where(tempMask_e, 6.25*press_e/den_e)
+
+        def plotActiveContour(ax):
+            ax.contour(xmincc_plot,ymincc_plot,active,levels=[0.5],colors='orange', linewidth=0.8, alpha=0.75)
+
+
         axCol = axs[0]
-        rv.plotXYMin(axCol[1], xmin, ymin, press_p,norm=norm_pressProton,bnds=eqBnds,cmap=cmap_press)
-        axCol[1].contour(xmin, ymin, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
-        rv.plotXYMin(axCol[2], xmin, ymin, press_e,norm=norm_pressEle   ,bnds=eqBnds,cmap=cmap_press)
-        axCol[2].contour(xmin, ymin, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
+        rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, press_p,norm=norm_pressProton,bnds=eqBnds,cmap=cmap_press)
+        axCol[1].contour(xmin_plot, ymin_plot, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
+        plotActiveContour(axCol[1])
+        rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, press_e,norm=norm_pressEle   ,bnds=eqBnds,cmap=cmap_press)
+        axCol[2].contour(xmin_plot, ymin_plot, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
+        plotActiveContour(axCol[2])
 
         axCol = axs[1]
-        rv.plotXYMin(axCol[1], xmin, ymin, den_p,norm=norm_den,bnds=eqBnds)
-        axCol[1].contour(xmincc, ymincc, den_psph,levels=levels_psphDen,colors='white',linewidths=0.5,alpha=0.4)
-        rv.plotXYMin(axCol[2], xmin, ymin, den_e,norm=norm_den,bnds=eqBnds)
+        #rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, den_p,norm=norm_den,bnds=eqBnds)
+        rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, temp_p,norm=norm_temp,cmap=cmap_temp,bnds=eqBnds)
+        axCol[1].contour(xmincc_plot, ymincc_plot, den_psph,levels=levels_psphDen,colors='white',linewidths=0.5,alpha=0.4)
+        plotActiveContour(axCol[1])
+        #rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, den_e,norm=norm_den,bnds=eqBnds)
+        rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, temp_e,norm=norm_temp,cmap=cmap_temp,bnds=eqBnds)
+        plotActiveContour(axCol[2])
 
         axCol = axs[2]
-        if config['doDiff']:
-            d_bVol_cc = (bVol_cc - bVol_dip_cc)/bVol_dip_cc
-            rv.plotXYMin(axCol[1], xmin, ymin, d_bVol_cc,norm=norm_diff_bvol,cmap=cmap_diff,bnds=eqBnds)
-        else:
-            rv.plotXYMin(axCol[1], xmin, ymin, bVol_cc,norm=norm_bvol,bnds=eqBnds,cmap=cmap_bvol)
-        axCol[1].contour(xmincc,ymincc,active,levels=[0.5],colors='orange')
-        rv.plotXYMin(axCol[2], xmin, ymin, entropy,norm=norm_ent ,bnds=eqBnds,cmap=cmap_ent)
+        rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, den_psph,norm=norm_psphDen,bnds=eqBnds,cmap=cmap_psphDen)
+        axCol[1].contour(xmincc_plot, ymincc_plot, den_psph,levels=levels_psphDen,colors='white',linewidths=0.5,alpha=0.4)
+        plotActiveContour(axCol[1])
+        rv.drawGrid(axCol[1], xmin_grid, ymin_grid, alpha=0.7)
+        rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, entropy ,norm=norm_ent    ,bnds=eqBnds,cmap=cmap_ent)
+        plotActiveContour(axCol[2])
 
         axCol = axs[3]
-        rv.plotXYMin(axCol[1], xmin, ymin, vaFrac,norm=norm_wimag,bnds=eqBnds)
-        #axCol[1].contour(xmin, ymin, vaFrac, levels=np.arange(0,1.1,0.1),colors='black',alpha=0.4)
-        #axCol[1].contour(xmin, ymin, bMin, levels=[5,10], colors='black', alpha=0.4)
-        #axCol[1].contour(xmincc, ymincc, pstd_rc, levels=[0.5], colors='black', alpha=0.4)
-        axCol[1].contour(xmincc,ymincc,active,levels=[0.5],colors='orange')
-        rv.plotXYMin(axCol[2], xmin, ymin, tBounce,norm=norm_Tb,bnds=eqBnds)
+        if config['doGam'] and doGam_step:
+            Bz = mviz.PlotEqB(gampp, iUT_gam, eqBnds, axCol[1], AxCB=None, doDeco=False, doBz=False)
+            kv.addEarth2D(ax=axCol[1])
+            axCol[1].grid(alpha=0.25)
+
+            srcDT = gampp.EggSlice("SrcDT", iUT_gam, doEq=True)
+            axCol[2].pcolormesh(gampp.xxi, gampp.yyi, srcDT, cmap=cmap_srcDT, norm=norm_srcDT)
+            kv.addEarth2D(ax=axCol[2])
+            kv.SetAx(eqBnds, axCol[2])
+            axCol[2].grid(alpha=0.25)
+        else:
+            rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, bVol_cc,norm=norm_bvol,bnds=eqBnds,cmap=cmap_bvol)
+            rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, vaFrac,norm=norm_wimag,bnds=eqBnds)
+        lvls_bVol = np.logspace(-3,1,15)
+        axCol[1].contour(xmin_plot, ymin_plot, bVol, levels=lvls_bVol, colors='green',linewidths=0.5, alpha=0.45)
+        plotActiveContour(axCol[1])
+        plotActiveContour(axCol[2])
+        #rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, tBounce,norm=norm_Tb,bnds=eqBnds)
         #axCol[1].tick_params(axis="x",direction="in", pad=tickIn_pad)
         #axCol[2].tick_params(axis="x",direction="in", pad=tickIn_pad)
         #axCol[1].yaxis.set_major_formatter(mtk.NullFormatter())
@@ -362,7 +430,7 @@ def main():
         "nStride"    : args.dn,
         "utPlt"      : args.ut,
         "domain"     : args.domain,
-        "doDiff"     : args.diff,
+        "projection" : args.proj,
         "doVerbose"  : args.verbose,
         "doVid"      : args.vid,
         "vidOut"     : args.vidOut,
