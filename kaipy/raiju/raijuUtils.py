@@ -393,6 +393,9 @@ def calcFTE(s5: h5.Group, mask=None) -> np.ndarray:
     return entropy
 
 
+def calcVFAC(s5: h5.Group) -> np.ndarray:
+    pass
+
 def mltSliceVar_iono(ionoPhi, var, mlt1, mlt2):
     """
     Slice given var between provided MLTs in ionosphere projection
@@ -437,25 +440,34 @@ def mltAvg_eq(xmin, ymin, ionoPh, var, mlt1=18, mlt2=6, rMin=1.5, rMax=10, dR = 
     rmin_slc = np.sqrt(xmin_slc**2+ymin_slc**2)
     # Make our radius grid and mltavg output
     rCorners = np.arange(rMin, rMax+dR, dR)
+    rCenters = kt.to_center1D(rCorners)
     nCells = len(rCorners)-1
     avg_var = np.ma.zeros(nCells)
     #avg_var.mask=True
     nGood = np.zeros(nCells)
 
+    if np.all(var_slc.mask):
+        return avg_var, rCorners
 
     Ni, Nj = var_slc.shape
     for i in range(Ni):
         for j in range(Nj):
-            if var_slc.mask[i,j]:
+            if isinstance(var_slc.mask, np.bool):  # Optimization since whole array has same value, cand index
+                isMasked = var_slc.mask
+            else:
+                isMasked = var_slc.mask[i,j]
+            if isMasked:
                 continue
+            
             r_pnt = rmin_slc[i,j]
             if r_pnt >= rMin and r_pnt <= rMax:
-                iBin = int((r_pnt - rMin)/dR)
+                #iBin = int((r_pnt - rMin)/dR)
+                iBin = np.abs(rCenters - r_pnt).argmin()
                 nGood[iBin] += 1
                 avg_var.data[iBin] += var_slc[i,j]
     for n in range(nCells):
         if nGood[n] >= nGoodMin:
-            avg_var[n] /= nGood[n]
+            avg_var[n] = avg_var[n]/float(nGood[n])
         else:
             avg_var[n] = np.ma.masked
 

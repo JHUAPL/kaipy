@@ -54,7 +54,7 @@ class H5Info(object):
 				UT = datetime.datetime.strptime(utTrim,'%Y-%m-%dT%H:%M:%S')
 				ut_arr[i] = UT
 		else:
-			ut_arr = ktools.MJD2UT(self.MJDs)
+			ut_arr = np.array(ktools.MJD2UT(self.MJDs))
 
 		self.UTs = ut_arr
 
