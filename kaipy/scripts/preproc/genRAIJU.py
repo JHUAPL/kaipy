@@ -16,6 +16,7 @@ import kaipy.raiju.lambdautils.fileIO as fileIO
 
 from kaipy.raiju.waveModel.wmData import wmParams
 import kaipy.raiju.waveModel.genWM as genWM
+import kaipy.raiju.lambdautils.plotter as plotter
 
 #import kaipy.rcm.lambdautils.plotter as plotter
 
@@ -40,8 +41,8 @@ def create_command_line_parser():
     num_e  = 39
     num_p  = 120
     nPSpc = 1  # Number of proton species to include
-    eminp = 1  # [eV]
-    emine = 1  # [eV]
+    eminp = 1    # [eV]
+    emine = 0.25  # [eV]
     emaxp = 100 # [keV]
     emaxe = 25  # [keV] , 1/4 of 100 keV
     L_kt   = 10
@@ -175,6 +176,16 @@ def main():
     
     # Save lambda data to file (will also save params as a root attribute)
     fileIO.saveAlamData(fOut, alamData)
+
+    # Plotting
+
+    if plotType == 'spec':  # 1 figure per species
+        plotter.plotLambdasBySpec(alamData.species,yscale='log',L=L_kt)
+    elif plotType == 'vs':  # 2 figures (value and spacing), group all species
+        plotter.plotLambdas_Val_Spac(alamData.species,yscale='log',L=L_kt)
+
+    if plotType != 'none':  # Show energy range covered (assuming dipole field)
+        plotter.plotEnergyRange(alamData.species, rInner=1.5, rOuter=15, rRes=100)
 
 if __name__ == "__main__":
 	main()
