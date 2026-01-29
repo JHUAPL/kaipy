@@ -187,7 +187,7 @@ def plot_frame(pairs,varDict, config):
     norm_dBz = kv.genNorm(mviz.dbMax)
     norm_ent  = kv.genNorm(1e-4,0.3,doLog=False)
     norm_wimag = kv.genNorm(0,1,doLog=False)
-    norm_srcDT = kv.genNorm(5, 50, doLog=False)
+    norm_srcDT = kv.genNorm(5, 40, doLog=False)
     norm_Tb = kv.genNorm(0,180,doLog=False)
 
     cmap_diff = 'RdBu_r'

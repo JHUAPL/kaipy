@@ -101,11 +101,12 @@ class RAIJUInfo(kh5.H5Info):
             
             # Planet info
             self.planetInfo = {}
-            for k in f5['Planet'].attrs.keys():
-                v = f5['Planet'].attrs[k]
-                if isinstance(v, bytes):
-                    v = v.decode('utf-8')
-                self.planetInfo[k] = v
+            if 'Planet' in f5.keys():
+                for k in f5['Planet'].attrs.keys():
+                    v = f5['Planet'].attrs[k]
+                    if isinstance(v, bytes):
+                        v = v.decode('utf-8')
+                    self.planetInfo[k] = v
 
     def getSpcFromFlav(self, flav: int) -> SpeciesInfo:
         idx = spcIdx(self.species, flav)
