@@ -23,9 +23,11 @@ import kaipy.raiju.lambdautils.plotter as plotter
 
 EFLAV = 1
 PFLAV = 2
+OFLAV = 3
 
 EFUDGE = 1./3.
 PFUDGE = 0.0
+OFUDGE = 0.0
 
 def create_command_line_parser():
     """Create the command-line argument parser.
@@ -43,8 +45,10 @@ def create_command_line_parser():
     nPSpc = 1  # Number of proton species to include
     eminp = 1    # [eV]
     emine = 0.25  # [eV]
+    emino = None  # [eV]
     emaxp = 100 # [keV]
     emaxe = 25  # [keV] , 1/4 of 100 keV
+    emaxo = None  # [keV]
     L_kt   = 10
     wolfP1 = 3
     wolfP2 = 1
@@ -59,8 +63,10 @@ def create_command_line_parser():
     parser.add_argument('-np', type=int,default=num_p, help="Number of proton channels (default: %(default)s)")
     parser.add_argument('-mine', type=float,default=emine, help="Min. energy [eV] for electrons at L_kt (default: %(default)s)")
     parser.add_argument('-minp', type=float,default=eminp, help="Min. energy [eV] for protons at L_kt (default: %(default)s)")
+    parser.add_argument('-mino', type=float,default=emino, help="Min. energy [eV] for O+ at L_kt (default: %(default)s)")
     parser.add_argument('-maxe', type=float,default=emaxe, help="Max. energy [keV] for electrons at L_kt (default: %(default)s)")
     parser.add_argument('-maxp', type=float,default=emaxp, help="Max. energy [keV] for protons at L_kt (default: %(default)s)")
+    parser.add_argument('-maxo', type=float,default=emaxo, help="Max. energy [KeV] for O+ at L_kt (default: %(default)s)")
     parser.add_argument('-L', type=float,default=L_kt, help="L shell [R_e] at which kt should be resolved (default: %(default)s [R_e])")
     parser.add_argument('-p1', type=float,default=wolfP1, help="Wolf low-energy  p* (default: %(default)s)")
     parser.add_argument('-p2', type=float,default=wolfP2, help="Wolf high-energy p* (default: %(default)s)")
@@ -83,7 +89,7 @@ def main():
     emine = args.mine
     eminp = args.minp
     emaxe = args.maxe*1e3  # [keV -> eV]
-    emaxp = args.maxp*1e3  # [keV -> eV]
+    emaxp = args.maxp*1e3
     L_kt = float(args.L)
     wolfP1 = args.p1
     wolfP2 = args.p2
@@ -146,6 +152,7 @@ def main():
                                 0, numNuc_p=1, numNuc_n=0, q=1,
                                 fudge=0, name="0_Plasmasphere") # Zero-energy plasmasphere channel
         spcParamList.append(sPsphere)
+        print(f"Added name: {sPsphere.name} with flavor: {sPsphere.flav}")
     sPe = aP.SpecParams(num_e, alamMin_e, alamMax_e, dtWolf, 
                         EFLAV, numNuc_p=0, numNuc_n=0, q=-1, 
                         fudge=EFUDGE, name='Hot Electrons')  # Parameters to create electron channels
@@ -153,7 +160,21 @@ def main():
                         PFLAV, numNuc_p=1, numNuc_n=0, q=1, 
                         fudge=PFUDGE, name='Hot Protons'  )  # Parameters to create proton channels
     spcParamList.append(sPe)
+    print(f"Added name: {sPe.name} with flavor: {sPe.flav}")
     spcParamList.append(sPp)
+    print(f"Added name: {sPp.name} with flavor: {sPp.flav}")
+
+    if args.mino != None and args.maxo != None:
+        # We should add an O+ channel too
+        emino = args.mino
+        emaxo = args.maxo*1e3  # [keV -> eV]
+        alamMin_o = emino/vm
+        alamMax_o = emaxo/vm
+        sPo = aP.SpecParams(num_p, alamMin_o, alamMax_o, dtWolf, 
+                            OFLAV, numNuc_p=8, numNuc_n=8, q=1, 
+                            fudge=OFUDGE, name='Hot O+'  )  # Parameters to create O+ channels
+        spcParamList.append(sPo)
+        print(f"Added name: {sPo.name} with flavor: {sPo.flav}")
 
     if nPSpc > 1:
         guestFlavor = 10
@@ -163,14 +184,11 @@ def main():
                         guestFlavor, numNuc_p=1, numNuc_n=0, q=1, 
                         fudge=PFUDGE, name=f'Hot Protons_{i}'  )
             spcParamList.append(sp)
+            print(f"Added name: {sp.name} with flavor: {sp.flav}")
             guestFlavor += 1
 
     # Stuff into an AlamData object, which will automatically generate the fully realized species distribution for us
     # NOTE: ORDER MATTERS. They will show up in the 1D lamc in this order
-    #if noPsph:
-    #    alamData = aD.AlamData([sPe, sPp])
-    #else:
-    #    alamData = aD.AlamData([sPsphere, sPe, sPp])
     alamData = aD.AlamData(spcParamList)
 
     
