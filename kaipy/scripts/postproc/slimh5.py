@@ -51,14 +51,10 @@ def createfile(iH5,fOut):
         aStr = str(k)
         oH5.attrs.create(k,iH5.attrs[aStr])
     #Copy root groups
-    keys = [k for k in iH5.keys() if "Step" not in k]
-
+    keys = [k for k in iH5.keys() if "Step" not in k and cacheName not in k]
     for Q in keys:
         sQ = str(Q)
-        if cacheName in sQ:
-            oH5.create_group(sQ)
-        else:
-            oH5.copy(iH5[sQ],oH5)
+        oH5.copy(iH5[sQ],oH5)
     return oH5
 
 
