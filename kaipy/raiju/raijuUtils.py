@@ -73,7 +73,7 @@ class RAIJUInfo(kh5.H5Info):
 
     species: SpeciesInfo
 
-    def __init__(self, h5fname, noSubsec=True, useTAC=False, useBars=True):
+    def __init__(self, h5fname, noSubsec=True, useTAC=True, useBars=True):
         super().__init__(h5fname, noSubsec, useTAC=useTAC, useBars=useBars)
         
         self.species = []
