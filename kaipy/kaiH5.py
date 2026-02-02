@@ -571,7 +571,7 @@ def PullVarLoc(fname, vID, s0=None, slice=(), loc=None):
 	return V, loc
 
 #Get variable data
-def PullVar(fname, vID, s0=None, slice=()):
+def PullVar(fname, vID, s0=None, subG=None,slice=()):
 	'''
 	Pull variable data from HDF5 file.
 
@@ -592,7 +592,10 @@ def PullVar(fname, vID, s0=None, slice=()):
 			V = hf[vID][slice].T
 		else:
 			gId = "/Step#%d" % (s0)
-			V = hf[gId][vID][slice].T
+			if (subG is None):
+				V = hf[gId][vID][slice].T
+			else:
+				V = hf[gId][subG][vID][slice].T
 	return V
 
 #Get attribute data from Step#s0 or root (s0=None)
