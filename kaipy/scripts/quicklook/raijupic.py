@@ -140,7 +140,10 @@ def create_command_line_parser():
 
 
 def genMomentNorms(raiI, config):
-
+    """
+    Set colorbar ranges for moments.
+    Has default but will use run maxes if config['doRunOpt']=T
+    """
     # Defaults
     config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 100, doLog=False)
     config['norm_pressProton'] = kv.genNorm(0.5e-1, 100, doLog=False)
@@ -157,7 +160,14 @@ def genMomentNorms(raiI, config):
 
 
 def plot_frame(pairs,varDict, config):
+    """
+    Generate and save a single raijupic image
 
+    Args:
+        pairs: tuple with iPlt (video frame number) and nPlt (raiju index to plot)
+        varDict: dictionary holding various model info
+        config: dicitonary of config settings
+    """
     iPlt, nPlt = pairs
     raiI  = varDict.get("raiI", None)
 
@@ -392,6 +402,13 @@ def plot_frame(pairs,varDict, config):
     plt.close()
 
 def makeSuperPlot(varDict, config):
+    """
+    Main entry point into plot making. Manage single plot or parallel video making
+
+    Args:
+        varDict: dictionary holding various model info
+        config: dicitonary of config settings
+    """
 
     if not config['doVid']:
         plot_frame((0,config['nPlt']),varDict, config)  # keep your original single-frame mode
