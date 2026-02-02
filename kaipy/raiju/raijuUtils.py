@@ -48,10 +48,13 @@ spcs_n = {0: "IDK",
 
 
 class SpeciesInfo(object):
+    """Container for RAIJU species/flavor information
+    """
 
-    def __init__(self, grp):
+    def __init__(self, grp: h5.Group):
         """
-        grp: h5 Species group to read from
+        Args:
+            grp: .h5 "Species" group to read from
         """
         att = grp.attrs
         self.N        = att['N']
@@ -67,8 +70,7 @@ class SpeciesInfo(object):
         self.alamc    = 0.5*(self.alami[1:] + self.alami[:-1])
 
 class RAIJUInfo(kh5.H5Info):
-    """
-    Extends H5Info to grab RAIJU-specific info
+    """Extends H5Info to grab RAIJU-specific info
     """
 
     species: SpeciesInfo
@@ -109,17 +111,20 @@ class RAIJUInfo(kh5.H5Info):
                     self.planetInfo[k] = v
 
     def getSpcFromFlav(self, flav: int) -> SpeciesInfo:
+        """
+        Retrieve SpeciesInfo from this RAIJUInfo object corresponding to provided flav value
+        """
         idx = spcIdx(self.species, flav)
         if idx == -1:
             return None
         return self.species[idx]
     
 
-    def _checkIsRestart(self, f5):
-        if (self.Nt == 0 and 'State' in f5.keys()):
-            return True
-        else:
-            return False
+    def _checkIsRestart(self, f5: h5.File) -> bool:
+        """
+        Internal helper to determine if we are being asked to read a raiju restart file
+        """
+        return (self.Nt == 0 and 'State' in f5.keys())
 
 
 
@@ -130,7 +135,21 @@ class RAIJUInfo(kh5.H5Info):
 # Data handlers
 #------
 
-def getGrid(grp: h5.Group, gridData:dict = None) -> dict:
+def getGrid(grp: h5.File | h5.Group, gridData:dict = None) -> dict:
+    """
+    Generate a dictionary of RAIJU grid data.
+    If given h5.File, will just populate ionosphere grid data
+    If given h5.Group, will do iono data if not already there, as well as unmasked bmin surface grid
+
+    Args:
+        grp: h5.File or h5.Group to get grid data from
+
+        gridData: Optional existing dictionary (generated from this function previously) to update/overwrite
+
+    Returns:
+        dict: Dicitonary of grid information
+
+    """
     if gridData is None:
         gridData = {}
 
@@ -156,14 +175,25 @@ def getGrid(grp: h5.Group, gridData:dict = None) -> dict:
     if 'xmin' in grp.keys():
         gridData['xmin'] = getVar(grp, 'xmin')
         gridData['ymin'] = getVar(grp, 'ymin')
+        gridData['zmin'] = getVar(grp, 'zmin')
         gridData['xmin_cc'] = kt.to_center2D(gridData['xmin'])
         gridData['ymin_cc'] = kt.to_center2D(gridData['ymin'])
+        gridData['zmin_cc'] = kt.to_center2D(gridData['zmin'])
 
     return gridData
 
 
-def getVar(grp: h5.Group, varName: str, mask:bool=None, broadcast_dims=None) -> np.ndarray:
+def getVar(grp: h5.File | h5.Group, varName: str, mask:bool=None, broadcast_dims=None) -> np.ndarray:
     """ Get vars from h5 file this way so that we're sure everyone agrees on type and shape
+
+    Args:
+        grp: file/group to get data from
+        varName: variable name, can include group relative to grp, e.g. "Step#X/Pressure"
+        mask: Mask to apply to variable. Expected to be same grid centering as var
+        broadcast_dims: arg to np.broadcast_to to apply 2D max to >2D vars, e.g. (2,) for etas, Pressure, etc 
+
+    Returns:
+        np.ndarray: RAIJU var with mask applied if provided
     """
     try:
         var = grp[varName][:].T  # .T to go from Fortran to python indexing order
@@ -180,7 +210,10 @@ def getVar(grp: h5.Group, varName: str, mask:bool=None, broadcast_dims=None) -> 
 
 
 def getSpcMomentMaxes(raiI: RAIJUInfo) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-
+    """
+    Retrieve max moment values for each RAIJU species/flav across whole run 
+    Don't worry its calculated for each time step already, we're just getting a couple values per step
+    """
     maxDen   = np.zeros(raiI.nSpc)
     maxPress = np.zeros(raiI.nSpc)
     maxPress_step = np.zeros(raiI.nSpc,dtype=int)
@@ -212,8 +245,11 @@ def getSpcMomentMaxes(raiI: RAIJUInfo) -> tuple[np.ndarray, np.ndarray, np.ndarr
 #------
 
 def spcIdx(spcList: List[SpeciesInfo], flav: int) -> int:
-    # Get index of a certain species based on its flavor
-    # spcList: list of SpeciesInfo
+    """
+    Get index of a certain species from spcList based on its flavor
+    spcList: list of SpeciesInfo
+    """
+    # 
     for idx, s in enumerate(spcList):
         if s.flav == flav:
             return idx
@@ -221,11 +257,13 @@ def spcIdx(spcList: List[SpeciesInfo], flav: int) -> int:
     print("Warning: spcIdx didn't find flav '{}' in spcList".format(flav))
     return -1
 
-def getSpcFromNkArr():
-    pass
 
-
-def getMask(s5, dom="ACTIVE"):
+def getMask(s5: h5.Group, dom="INACTIVE"):
+    """
+    Return mask for given step that hides provided dom criteria
+    Cell-centered options: [INACTIVE, BUFFEr, ACTIVE]
+    corner-centered options: [OPEN, CLOSED]
+    """
     # s5 = step#X group object
 
     if dom in domain:
@@ -235,7 +273,10 @@ def getMask(s5, dom="ACTIVE"):
     return mask
 
 
-def getMask_cornerByCellCondition(s5, condition):
+def getMask_cornerByCellCondition(s5: h5.Group, condition: np.ndarray):
+    """
+    Given the provided cell-centered boolean array, return a corner-centered mask where any corners touching a masked center are also masked
+    """
     Ni, Nj = getVar(s5.file,'X').shape
     is_active = condition
     # True = good point while we do our operations, convert to true np.mask meaning on return
@@ -319,25 +360,46 @@ def etak2Den(etak, bVol):
     return (etak*1.0E-9)/bVol  # [#/cc]
 
 
-def intensity2eta(intensity: np.ndarray, bvol_in: np.ndarray, spc: SpeciesInfo):
+def intensity2eta(intensity: np.ndarray, bvol: np.ndarray, spc: SpeciesInfo):
+    """
+    Converts intensity to RAIJU eta values
 
+    Args:
+        intensity: [1/(s*sr*keV*cm^2)]
+        bvol: Flux tube volume [Rp/nT]
+        spc: Species corresponding to provided intensity
+
+    Returns:
+        eta: [#/cc * Rp/T]
+    """
     sclIntens = 1.e-4*np.sqrt(kd.ev2J/(8.0*kd.dalton))/np.pi
     alamc   = np.abs(spc.alami[:-1] + spc.alami[1:])/2.0
     lamdiff = np.abs(spc.alami[:-1] - spc.alami[1:])
 
     # Sizing
-    print(type(bvol_in))
-    if isinstance(bvol_in,(np.ndarray, np.ma.MaskedArray)) and bvol_in.ndim==2:
-        bvol = np.expand_dims(bvol_in, axis=2)
-        bvol = np.broadcast_to(bvol, intensity.shape)
+    print(type(bvol))
+    if isinstance(bvol,(np.ndarray, np.ma.MaskedArray)) and bvol.ndim==2:
+        bvol3D = np.expand_dims(bvol, axis=2)
+        bvol3D = np.broadcast_to(bvol3D, intensity.shape)
     else:
-        bvol = bvol_in
+        bvol3D = bvol
 
-    eta = intensity/sclIntens*np.sqrt(spc.amu)/np.sqrt(alamc)*lamdiff*bvol**(2./3.)
+    eta = intensity/sclIntens*np.sqrt(spc.amu)/np.sqrt(alamc)*lamdiff*bvol3D**(2./3.)
     return eta
 
 
 def eta2intensity(eta: np.ndarray, bvol_in: np.ndarray, spc: SpeciesInfo):
+    """
+    Converts RAIJU eta to intensity
+
+    Args:
+        eta: [#/cc * Rp/T]
+        bvol: Flux tube volume [Rp/nT]
+        spc: Species corresponding to provided intensity
+
+    Returns:
+        intensity: [1/(s*sr*keV*cm^2)]
+    """
 
     sclIntens = 1.e-4*np.sqrt(kd.ev2J/(8.0*kd.dalton))/np.pi
     alamc   = np.abs(spc.alami[:-1] + spc.alami[1:])/2.0
@@ -357,7 +419,15 @@ def eta2intensity(eta: np.ndarray, bvol_in: np.ndarray, spc: SpeciesInfo):
 
 def calcDPS(press, bvol, brCC, areaCC, rp_m, ri_m):
     """
-    press = SpcEta2Press(spc, eta(i,j,spc%kStart:spc%kEnd), bvol_cc(i,j))  ! [nPa]
+    Calculate DPS-Dst
+
+    Args:
+        press: Pressure [nPa]
+        bvol: flux tube volume [Rp/nT]
+        brCC: Cell-centered radial component of magnetic field at ionosphere/RAIJU altitude [nT]
+        areaCC: Cell-centered cell area [Rp^2]
+        rp_m: Planet's surface radius [m]
+        ri_m: Planet's ionosphere radius [m]
     energyDen = (press*1.0D-9) * (bVol_cc(i,j)*Model%planet%rp_m*1.0D9) * (Grid%Brcc(i,j)*1.0D-9)/kev2J  ! p[J/m^3] * bVol[m/T] * B[T]  = [J/m^2] * keV/J = [keV/m^2]
     energy = energyDen*(Grid%areaCC(i,j)*Model%planet%ri_m**2) !  [keV/m^2]* Re^2[m^2] = [keV]
     dpsdst = dpsdst - 4.2*(1.0D-30)*energy  ! [nT]
@@ -374,12 +444,17 @@ def calcDPS(press, bvol, brCC, areaCC, rp_m, ri_m):
 
 def calcVeff(potE, potCorot, bVol, alamc):
     """
-    potE [kV]
-    potCorot [kV]
-    bVol [nT/Rp]
-    alamc [eV*(Rx/nT)^(2/3)]
-    """
+    Calculate effective potential for given lambda channel
 
+    Args:
+        potE: Ionospheric potential [kV]
+        potCorot: corotation potential [kV]
+        bVol: Flux tube volume [nT/Rp]
+        alamc: Lambda channel [eV*(Rx/nT)^(2/3)]
+
+    Returns:
+        np.ndarray/float, up to you: effective potential [kV]
+    """
     return potE + potCorot + alamc*1e-3*bVol**(-2./3.)  # [kV]
 
 
@@ -393,9 +468,6 @@ def calcFTE(s5: h5.Group, mask=None) -> np.ndarray:
     entropy = press_all[:,:,0]*bvol_cc**(5./3.)
     return entropy
 
-
-def calcVFAC(s5: h5.Group) -> np.ndarray:
-    pass
 
 def mltSliceVar_iono(ionoPhi, var, mlt1, mlt2):
     """
