@@ -193,7 +193,8 @@ def plot_frame(pairs,varDict, config):
     norm_den   = kv.genNorm(0,10, doLog=False)
     norm_psphDen = kv.genNorm(0.1, 1000, doLog=True)
     norm_bvol = kv.genNorm(1e-4,1e0,doLog=True)
-    norm_temp = kv.genNorm(1, 80,doLog=False)
+    norm_temp_ion = kv.genNorm(1, 80,doLog=False)
+    norm_temp_ele = kv.genNorm(1, 20,doLog=False)
     norm_dBz = kv.genNorm(mviz.dbMax)
     norm_ent  = kv.genNorm(1e-4,0.3,doLog=False)
     norm_wimag = kv.genNorm(0,1,doLog=False)
@@ -229,11 +230,11 @@ def plot_frame(pairs,varDict, config):
     kv.genCB(axCol[3], norm_pressEle   , "Electron Pressure [nPa]",cmap_press)
     axCol = axs[1]
     #kv.genCB(axCol[0], norm_den, "Proton Density [#/cc]")
-    kv.genCB(axCol[0], norm_temp, "Proton Temperature [keV]", cM = cmap_temp)
+    kv.genCB(axCol[0], norm_temp_ion, "Proton Temperature [keV]", cM = cmap_temp)
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
     #kv.genCB(axCol[3], norm_den, "Electron Density [#/cc]")
-    kv.genCB(axCol[3], norm_temp, "Electron Temperature [keV]", cM = cmap_temp)
+    kv.genCB(axCol[3], norm_temp_ele, "Electron Temperature [keV]", cM = cmap_temp)
     axCol = axs[2]
     kv.genCB(axCol[0], norm_psphDen, "Plasmasphere Density [#/cc]",cmap_psphDen)
     axCol[0].xaxis.set_ticks_position("top")
@@ -343,11 +344,11 @@ def plot_frame(pairs,varDict, config):
 
         axCol = axs[1]
         #rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, den_p,norm=norm_den,bnds=eqBnds)
-        rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, temp_p,norm=norm_temp,cmap=cmap_temp,bnds=eqBnds)
+        rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, temp_p,norm=norm_temp_ion,cmap=cmap_temp,bnds=eqBnds)
         axCol[1].contour(xmincc_plot, ymincc_plot, den_psph,levels=levels_psphDen,colors='white',linewidths=0.5,alpha=0.4)
         plotActiveContour(axCol[1])
         #rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, den_e,norm=norm_den,bnds=eqBnds)
-        rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, temp_e,norm=norm_temp,cmap=cmap_temp,bnds=eqBnds)
+        rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, temp_e,norm=norm_temp_ele,cmap=cmap_temp,bnds=eqBnds)
         plotActiveContour(axCol[2])
 
         axCol = axs[2]
