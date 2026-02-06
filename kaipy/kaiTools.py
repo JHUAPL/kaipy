@@ -321,24 +321,7 @@ def interpTSC(gridX, gridY, x, y, var):
 			result += weights[i,j] * var[i,j]
 
 	return result
-def interpTSC(gridX, gridY, x, y, var):
-	""" Conducts a Triangular Shaped Cloud (TSC) interpolation of a 2D variable.
-	
-	Paramters:
-		gridX/gridY: 3-element x & y grid vals (center value is closest grid point to desired interpolation point)
-		x: dim1 of point of interest
-		y: dim2 of point of interest
-		var: 3x3 values of desired variable
-	"""
 
-	weights = interpTSCWeights(gridX, gridY, x, y)
-
-	result = 0
-	for i in range(3):
-		for j in range(3):
-			result += weights[i,j]*var[i,j]
-
-	return result
 
 def interpTSCWeights(gridX, gridY, x, y):
 	"""
