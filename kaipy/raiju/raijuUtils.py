@@ -6,6 +6,7 @@ import h5py as h5
 import numpy as np
 from typing import List
 import scipy.special as sp
+from dataclasses import dataclass
 #from bidict import bidict
 
 # Kaipy modules
@@ -45,7 +46,6 @@ spcs_n = {0: "IDK",
 #------
 # Containers
 #------
-
 
 class SpeciesInfo(object):
     """Container for RAIJU species/flavor information
@@ -127,61 +127,74 @@ class RAIJUInfo(kh5.H5Info):
         return (self.Nt == 0 and 'State' in f5.keys())
 
 
+class RAIGridData(object):
+    """
+    Container for RAIJU grid info
+    """
+    def __init__(self, raiI: RAIJUInfo, startStep=None):
 
+        self.raiI = raiI
+        
+        self.getIonoGrid()
+        
+        if startStep == None:
+            self.hasStepGrid = False
+        else:
+            self.getEqGrid(startStep)
+            self.hasStepGrid = True
+
+    def getIonoGrid(self):
+        with h5.File(self.raiI.fname) as f5:
+            self.nGhosts_n = f5['Grid/ShellGrid'].attrs['nGhosts_n']
+            self.nGhosts_s = f5['Grid/ShellGrid'].attrs['nGhosts_s']
+            self.nGhosts_e = f5['Grid/ShellGrid'].attrs['nGhosts_e']
+            self.nGhosts_w = f5['Grid/ShellGrid'].attrs['nGhosts_w']
+            self.ionoTh_ghosts = f5['Grid/ShellGrid']['theta'][:]
+            self.ionoPh_ghosts = f5['Grid/ShellGrid']['phi'  ][:]
+            self.ionoTh = self.ionoTh_ghosts[self.nGhosts_n:-self.nGhosts_s]
+            self.ionoPh = self.ionoPh_ghosts[self.nGhosts_w:-self.nGhosts_e]
+            self.ionoTh_cc = kt.to_center1D(self.ionoTh)
+            self.ionoPh_cc = kt.to_center1D(self.ionoPh)
+            self.ionoTh_deg = self.ionoTh*180/np.pi
+            self.ionoPh_deg = self.ionoPh*180/np.pi
+            self.ionoTh_deg_cc = kt.to_center1D(self.ionoTh_deg)
+            self.ionoPh_deg_cc = kt.to_center1D(self.ionoPh_deg)
+
+    def getEqGrid(self, stepIdx: int):
+        self.eqStepIdx = stepIdx
+        with h5.File(self.raiI.fname) as f5:
+            s5 = f5[self.raiI.stepStrs[stepIdx]]
+            self.xmin = getVar(s5, 'xmin')
+            self.ymin = getVar(s5, 'ymin')
+            self.zmin = getVar(s5, 'zmin')
+            self.xmin_cc = kt.to_center2D(self.xmin)
+            self.ymin_cc = kt.to_center2D(self.ymin)
+            self.zmin_cc = kt.to_center2D(self.zmin)
+
+    def wipeStepInfo(self):
+        if not self.hasStepGrid:
+            return
+        else:
+            self.hasStepGrid = False
+            self.eqStepIdx = None
+            self.xmin = None
+            self.ymin = None
+            self.zmin = None
             
-       
+
+@dataclass
+class RAIInterpPntWgt:
+    i0: int
+    j0: int
+    idxTh: np.ndarray  # 3-element
+    idxPh: np.ndarray  # 3-element
+    wgtTh: np.ndarray  # 3-element
+    wgtPh: np.ndarray  # 3-element
+        
 
 #------
 # Data handlers
 #------
-
-def getGrid(grp: h5.File | h5.Group, gridData:dict = None) -> dict:
-    """
-    Generate a dictionary of RAIJU grid data.
-    If given h5.File, will just populate ionosphere grid data
-    If given h5.Group, will do iono data if not already there, as well as unmasked bmin surface grid
-
-    Args:
-        grp: h5.File or h5.Group to get grid data from
-
-        gridData: Optional existing dictionary (generated from this function previously) to update/overwrite
-
-    Returns:
-        dict: Dicitonary of grid information
-
-    """
-    if gridData is None:
-        gridData = {}
-
-    # Root iono grid first
-    if "ionoTh" not in gridData.keys():
-        f5 = grp.file
-        nGhosts_n = f5['Grid/ShellGrid'].attrs['nGhosts_n']
-        nGhosts_s = f5['Grid/ShellGrid'].attrs['nGhosts_s']
-        nGhosts_e = f5['Grid/ShellGrid'].attrs['nGhosts_e']
-        nGhosts_w = f5['Grid/ShellGrid'].attrs['nGhosts_w']
-        gridData['ionoTh_ghosts'] = f5['Grid/ShellGrid']['theta']
-        gridData['ionoPh_ghosts'] = f5['Grid/ShellGrid']['phi'  ]
-        gridData['ionoTh'] = gridData['ionoTh_ghosts'][nGhosts_n:-nGhosts_s]
-        gridData['ionoPh'] = gridData['ionoPh_ghosts'][nGhosts_w:-nGhosts_e]
-        gridData['ionoTh_cc'] = kt.to_center1D(gridData['ionoTh'])
-        gridData['ionoPh_cc'] = kt.to_center1D(gridData['ionoPh'])
-        gridData['ionoTh_deg'] = gridData['ionoTh']*180/np.pi
-        gridData['ionoPh_deg'] = gridData['ionoPh']*180/np.pi
-        gridData['ionoTh_deg_cc'] = kt.to_center1D(gridData['ionoTh_deg'])
-        gridData['ionoPh_deg_cc'] = kt.to_center1D(gridData['ionoPh_deg'])
-
-    # Now bmin surface if we were given a Step group
-    if 'xmin' in grp.keys():
-        gridData['xmin'] = getVar(grp, 'xmin')
-        gridData['ymin'] = getVar(grp, 'ymin')
-        gridData['zmin'] = getVar(grp, 'zmin')
-        gridData['xmin_cc'] = kt.to_center2D(gridData['xmin'])
-        gridData['ymin_cc'] = kt.to_center2D(gridData['ymin'])
-        gridData['zmin_cc'] = kt.to_center2D(gridData['zmin'])
-
-    return gridData
-
 
 def getVar(grp: h5.File | h5.Group, varName: str, mask:bool=None, broadcast_dims=None) -> np.ndarray:
     """ Get vars from h5 file this way so that we're sure everyone agrees on type and shape
@@ -546,3 +559,63 @@ def mltAvg_eq(xmin, ymin, ionoPh, var, mlt1=18, mlt2=6, rMin=1.5, rMax=10, dR = 
 
     return avg_var, rCorners
 
+
+def interpRAIpnt_wgt_iono(gridData: RAIGridData, th: float, ph: float) -> RAIInterpPntWgt | None:
+    """
+    Collect all location and weighting info needed to to TSC interp of raiju data from ionosphere grid
+    
+    Args:
+    gridData: RAIGridData object
+        th: theta coord [rad]
+        ph: phi coord [rad]
+        
+    """
+    
+    thetaArr = gridData.ionoTh_cc
+    phiArr   = gridData.ionoPh_cc
+
+    i0 = np.searchsorted(thetaArr, th)
+    j0 = np.searchsorted(phiArr  , ph)
+
+    # Only return points bounded by our non-ghost grid, anything outside of that we have nothing to say
+    if th < thetaArr[0] or th > thetaArr[-1] or ph < phiArr[0] or ph > phiArr[-1]:
+        return None
+
+    # searchsorted returns index th/ph would be inserted, doesn't actually tell us the closest value
+    # closest value is either i0/j0 or i0-1/j0-1, gotta check ourselves
+    i0 = i0-1 if np.abs(th - thetaArr[i0-1]) <= np.abs(th - thetaArr[i0]) else i0
+    j0 = j0-1 if np.abs(ph -   phiArr[j0-1]) <= np.abs(ph -   phiArr[j0]) else j0
+
+    def getLocs(dimArr, ij0, Nij):
+        if ij0 == 0:
+            loc3 = [0,0,1]
+            dDim = np.abs(dimArr[1] - dimArr[0])
+        elif ij0 >= Nij-1:
+            loc3 = [-2,-1,-1]
+            dDim = np.abs(dimArr[-1] - dimArr[-2])
+        else:
+            loc3 = [ij0-1, ij0, ij0+1]
+            dDim = np.abs(dimArr[ij0+1] - dimArr[ij0])
+        return loc3, dDim
+    
+    thetaLocs3, dTheta = getLocs(thetaArr, i0, gridData.raiI.Ni)
+    phiLocs3  , dPhi   = getLocs(phiArr  , j0, gridData.raiI.Nj)
+
+    eta  = (th - thetaArr[thetaLocs3[1]])/dTheta
+    zeta = (ph - phiArr  [phiLocs3[1]  ])/dPhi
+
+    wgtTheta = kt.TSCweight1D(eta)
+    wgtPhi   = kt.TSCweight1D(zeta)
+
+    return RAIInterpPntWgt(i0, j0, thetaLocs3, phiLocs3, wgtTheta, wgtPhi)
+
+
+def evalInterpRAIpnt(pnt: RAIInterpPntWgt, var: np.ndarray) -> float:
+    """
+    Use interp info produced by interpRAIpnt_wgt to return interp of variable var
+    """
+    result = 0
+    for i in range(3):
+        for j in range(3):
+            result += pnt.wgtTh[i]*pnt.wgtPh[j]*var[pnt.idxTh[i], pnt.idxPh[j]]
+    return result
