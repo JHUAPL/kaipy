@@ -160,6 +160,7 @@ def main():
         #Add the cache after steps, select the same steps for the cache that are contained in the
         #Ns:Ne:Nsk start,end,stride
         if cacheName in iH5.keys():
+            oH5.create_group(cacheName)
             for Q in iH5[cacheName].keys():
                 sQ = str(Q)
                 cacheSteps = range(len(range(Ns,Ne,Nsk)))
