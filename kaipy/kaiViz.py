@@ -313,13 +313,17 @@ def trimFig(fName, bLenX=20, bLenY=None, doEven=True):
         Image file saved to disk.
     """
 
-
     if bLenY is None:
         bLenY = bLenX
 
     if (not isMagick()):
         return
-    ComS = 'magick ' + fName + ' -trim -border %dx%d -bordercolor "#FFFFFF" '%(bLenX,bLenY) + ' ' + fName
+    ComS = (
+        f'magick "{fName}" '
+        f'-trim '
+        f'-bordercolor "#FFFFFF" -border {bLenX}x{bLenY} '
+        f'"{fName}"'
+    )
     os.system(ComS)
 
     if doEven:
