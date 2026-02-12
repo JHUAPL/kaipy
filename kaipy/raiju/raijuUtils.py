@@ -7,6 +7,7 @@ import numpy as np
 from typing import List
 import scipy.special as sp
 from dataclasses import dataclass
+import datetime
 #from bidict import bidict
 
 # Kaipy modules
@@ -118,6 +119,14 @@ class RAIJUInfo(kh5.H5Info):
         if idx == -1:
             return None
         return self.species[idx]
+    
+
+    def getStepIdxFromTime(self, time:float):
+        return np.abs(time - self.times).argmin()
+    
+
+    def getStepIdxFromUT(self, UT:datetime.datetime):
+        return np.abs(UT - self.times).argmin()
     
 
     def _checkIsRestart(self, f5: h5.File) -> bool:
@@ -565,7 +574,7 @@ def interpRAIpnt_wgt_iono(gridData: RAIGridData, th: float, ph: float) -> RAIInt
     Collect all location and weighting info needed to to TSC interp of raiju data from ionosphere grid
     
     Args:
-    gridData: RAIGridData object
+        gridData: RAIGridData object
         th: theta coord [rad]
         ph: phi coord [rad]
         
@@ -580,6 +589,8 @@ def interpRAIpnt_wgt_iono(gridData: RAIGridData, th: float, ph: float) -> RAIInt
     # Only return points bounded by our non-ghost grid, anything outside of that we have nothing to say
     if th < thetaArr[0] or th > thetaArr[-1] or ph < phiArr[0] or ph > phiArr[-1]:
         return None
+        #return (th < thetaArr[0], th > thetaArr[-1], ph < phiArr[0], ph > phiArr[-1])
+        #return th, [thetaArr[0],thetaArr[-1]], ph, [phiArr[0], phiArr[-1]]
 
     # searchsorted returns index th/ph would be inserted, doesn't actually tell us the closest value
     # closest value is either i0/j0 or i0-1/j0-1, gotta check ourselves
