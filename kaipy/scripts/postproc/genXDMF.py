@@ -48,8 +48,15 @@ def getDimInfo(h5fname,s0IDstr,preset):
 		result['gDims'] = gDims
 		result['Nd'] = len(gDims)
 		result['geoStr'] = "X_Y_Z"
-		result['topoStr'] = "3DSMesh"
+		result['topoStr'] = "2DSMesh"
 		result['doAppendStep'] = False
+
+		gDimStr = ' '.join([str(v) for v in gDims])
+		result['VarVectors'] = [
+			kxmf.varVectorInfo(name="TubeShell/J_iono", h5fname=h5fname, h5StepPath="TubeShell/Jxyz_iono", loc="Node", dimStr=gDimStr),
+			kxmf.varVectorInfo(name="TubeShell/B_iono", h5fname=h5fname, h5StepPath="TubeShell/Bxyz_iono", loc="Node", dimStr=gDimStr),
+			kxmf.varVectorInfo(name="TubeShell/xyzmin", h5fname=h5fname, h5StepPath="TubeShell/X_bmin"   , loc="Node", dimStr=gDimStr)
+		]
 	else:  # gam, mhdrcm_iono, etc.
 		#Get root-level XY(Z) dimensions
 		#First check to see if they exist
@@ -306,6 +313,10 @@ def main():
 		#Add some extra aliases
 		if preset=="gam":
 			kxmf.AddVectors(Grid,h5fname,vIds,cDims,vDims,Nd,nStp)
+
+		if "VarVectors" in dimInfo.keys():
+			for vv in dimInfo['VarVectors']:
+				kxmf.addVector3(Grid, vv, nStp)
 
 	#Finished creating XML tree, now write
 	xmlStr = xml.dom.minidom.parseString(et.tostring(Xdmf)).toprettyxml(indent="    ")
