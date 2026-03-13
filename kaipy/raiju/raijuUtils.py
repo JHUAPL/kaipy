@@ -8,7 +8,7 @@ from typing import List
 import scipy.special as sp
 from dataclasses import dataclass
 import datetime
-#from bidict import bidict
+import warnings
 
 # Kaipy modules
 import kaipy.kdefs as kd
@@ -64,7 +64,7 @@ class SpeciesInfo(object):
         self.kStart   = att['kStart']
         self.kEnd     = att['kEnd']+1
         self.numNuc_p = att['numNuc_p']
-        self.numNuc_n = att['numNuc_p']
+        self.numNuc_n = att['numNuc_n']
         self.amu      = att['amu']
         self.q        = att['q']
         self.alami    = grp['alami'][:]
@@ -116,7 +116,7 @@ class RAIJUInfo(kh5.H5Info):
         Retrieve SpeciesInfo from this RAIJUInfo object corresponding to provided flav value
         """
         idx = spcIdx(self.species, flav)
-        if idx == -1:
+        if idx == None:
             return None
         return self.species[idx]
     
@@ -126,7 +126,7 @@ class RAIJUInfo(kh5.H5Info):
     
 
     def getStepIdxFromUT(self, UT:datetime.datetime):
-        return np.abs(UT - self.times).argmin()
+        return np.abs(UT - self.UTs).argmin()
     
 
     def _checkIsRestart(self, f5: h5.File) -> bool:
@@ -205,7 +205,7 @@ class RAIInterpPntWgt:
 # Data handlers
 #------
 
-def getVar(grp: h5.File | h5.Group, varName: str, mask:bool=None, broadcast_dims=None) -> np.ndarray:
+def getVar(grp: h5.File | h5.Group, varName: str, mask:bool=None, broadcast_dims=None, missing="raise",default=None) -> np.ndarray:
     """ Get vars from h5 file this way so that we're sure everyone agrees on type and shape
 
     Args:
@@ -219,16 +219,24 @@ def getVar(grp: h5.File | h5.Group, varName: str, mask:bool=None, broadcast_dims
     """
     try:
         var = grp[varName][:].T  # .T to go from Fortran to python indexing order
-        if mask is not None:
-            if broadcast_dims is not None:
-                for d in broadcast_dims:
-                    mask = np.expand_dims(mask, axis=d)
-                mask = np.broadcast_to(mask, var.shape)
-            var = np.ma.masked_where(mask, var)
-        return var
-    except KeyError:
-        print("Error: {} not in keys".format(varName))
-        return None
+    except KeyError as exc:
+        msg = f"Variable '{varName}' not found in group '{grp.name}'"
+        if missing == "raise":
+            raise KeyError(msg) from exc
+        if missing == "warn":
+            warnings.warn(msg, stacklevel=2)
+            return default
+        return default
+    
+    # If still here we got our variable, keep going
+    if mask is not None:
+        if broadcast_dims is not None:
+            for d in broadcast_dims:
+                mask = np.expand_dims(mask, axis=d)
+            mask = np.broadcast_to(mask, var.shape)
+        var = np.ma.masked_where(mask, var)
+    return var
+    
 
 
 def getSpcMomentMaxes(raiI: RAIJUInfo) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -266,18 +274,22 @@ def getSpcMomentMaxes(raiI: RAIJUInfo) -> tuple[np.ndarray, np.ndarray, np.ndarr
 # Species helpers
 #------
 
-def spcIdx(spcList: List[SpeciesInfo], flav: int) -> int:
+def spcIdx(spcList, flav, missing="raise"):
     """
     Get index of a certain species from spcList based on its flavor
     spcList: list of SpeciesInfo
     """
-    # 
     for idx, s in enumerate(spcList):
         if s.flav == flav:
             return idx
-    # If here, we didn't find index. Complain
-    print("Warning: spcIdx didn't find flav '{}' in spcList".format(flav))
-    return -1
+
+    # If still here we didn't find the flavor we were looking for, complain
+    msg = f"Flavor {flav} not found in species list"
+    if missing == "raise":
+        raise ValueError(msg)
+    if missing == "warn":
+        warnings.warn(msg, stacklevel=2)
+    return None
 
 
 def getMask(s5: h5.Group, dom="INACTIVE"):
@@ -289,10 +301,10 @@ def getMask(s5: h5.Group, dom="INACTIVE"):
     # s5 = step#X group object
 
     if dom in domain:
-        mask = getVar(s5, 'active') != domain[dom]
+        return getVar(s5, 'active') != domain[dom]
     elif dom in topo:
-        mask = getVar(s5, 'topo') != topo[dom]
-    return mask
+        return getVar(s5, 'topo') != topo[dom]
+    raise ValueError(f"Unknown mask domain '{dom}'. Expected one of {list(domain) + list(topo)}")
 
 
 def getMask_cornerByCellCondition(s5: h5.Group, condition: np.ndarray):
@@ -399,7 +411,6 @@ def intensity2eta(intensity: np.ndarray, bvol: np.ndarray, spc: SpeciesInfo):
     lamdiff = np.abs(spc.alami[:-1] - spc.alami[1:])
 
     # Sizing
-    print(type(bvol))
     if isinstance(bvol,(np.ndarray, np.ma.MaskedArray)) and bvol.ndim==2:
         bvol3D = np.expand_dims(bvol, axis=2)
         bvol3D = np.broadcast_to(bvol3D, intensity.shape)
@@ -428,10 +439,9 @@ def eta2intensity(eta: np.ndarray, bvol_in: np.ndarray, spc: SpeciesInfo):
     lamdiff = np.abs(spc.alami[:-1] - spc.alami[1:])
 
     # Sizing
-    print(type(bvol_in))
     if isinstance(bvol_in,(np.ndarray, np.ma.MaskedArray)) and bvol_in.ndim==2:
         bvol = np.expand_dims(bvol_in, axis=2)
-        bvol = np.broadcast_to(bvol, intensity.shape)
+        bvol = np.broadcast_to(bvol, eta.shape)
     else:
         bvol = bvol_in
 

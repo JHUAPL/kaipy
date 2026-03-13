@@ -417,7 +417,7 @@ def getTs(fname, sIds=None, aID="time", aDef=0.0, useTAC=True, useBars=True):
 	'''
 
 	if sIds is None:
-		nSteps, sIds = cntSteps(fname)
+		nSteps, sIds = cntSteps(fname,useTAC=useTAC)
 	Nt = len(sIds)
 	T = np.zeros(Nt)
 	CheckOrDie(fname)
