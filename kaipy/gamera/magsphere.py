@@ -28,7 +28,7 @@ rmStr = "mixtest"
 #Assuming LFM/EGG type grid
 class GamsphPipe(GameraPipe):
 	#Initialize object, rely on base class, take optional unit identifier
-	def __init__(self, fdir, ftag, doFast=False, uID="Earth"):
+	def __init__(self, fdir, ftag, doFast=False, doVerbose=True, uID="Earth"):
 		"""
 		Initialize the magnetosphere object.
 
@@ -38,7 +38,7 @@ class GamsphPipe(GameraPipe):
 			doFast (bool, optional): Whether to enable fast mode. Defaults to False.
 			uID (str, optional): The ID of the magnetosphere. Defaults to "Earth".
 		"""
-		print("Initializing %s magnetosphere"%(uID))
+		if doVerbose: print("Initializing %s magnetosphere"%(uID))
 		#TODO: Add different unit/planet options here
 		self.MagM = -EarthM0g*1.0e+5
 		self.bScl = 4.58    #->nT
@@ -60,7 +60,7 @@ class GamsphPipe(GameraPipe):
 		self.xxi = [] ; self.yyi = []
 		self.xxc = [] ; self.yyc = []
 
-		GameraPipe.__init__(self,fdir,ftag,doFast=doFast)
+		GameraPipe.__init__(self,fdir,ftag,doFast=doFast, doVerbose=doVerbose)
 
 		self.Rin = self.xxi[0,0]
 		
@@ -117,7 +117,7 @@ class GamsphPipe(GameraPipe):
 		self.BzD = -r * r * self.MagM * rm5
 
 		#Fix to use MJD2UT
-		if (self.hasMJD):
+		if (doVerbose and self.hasMJD):
 			print("Found MJD data")
 			print("\tTime (Min/Max) = %f/%f" % (self.MJDs.min(), self.MJDs.max()))
 
@@ -128,7 +128,7 @@ class GamsphPipe(GameraPipe):
 		Nrm = len(rmOuts)
 
 		if (Nrm > 0):
-			print("Found %d ReMIX outputs" % (Nrm))
+			if doVerbose: print("Found %d ReMIX outputs" % (Nrm))
 			self.hasRemixO = True
 			self.Nrm = Nrm
 			self.tRm = np.zeros(Nrm)
@@ -146,7 +146,7 @@ class GamsphPipe(GameraPipe):
 						if ('nCPCP' in Atts):
 							self.nCPCP[i] = hf.attrs['nCPCP']
 							self.sCPCP[i] = hf.attrs['sCPCP']
-				print("\tTime (Min/Max) = %f/%f" % (self.tRm.min(), self.tRm.max()))
+				if doVerbose: print("\tTime (Min/Max) = %f/%f" % (self.tRm.min(), self.tRm.max()))
 				# Sort into time ordering
 				I = self.tRm.argsort()
 				self.tRm = self.tRm[I]
@@ -161,7 +161,7 @@ class GamsphPipe(GameraPipe):
 		if (Nrm > 0):
 			mixtag = Stubs[0] + ".mix"
 			self.hasRemix = True
-			print("Found ReMIX data, reading ...")
+			if doVerbose: print("Found ReMIX data, reading ...")
 			self.mixPipe = GameraPipe(self.fdir, mixtag, doVerbose=False)
 			self.nCPCP = kh5.getTs(rmOStr, sIds=self.sids, aID="nCPCP")
 			self.sCPCP = kh5.getTs(rmOStr, sIds=self.sids, aID="sCPCP")

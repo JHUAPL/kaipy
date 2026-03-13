@@ -1,6 +1,9 @@
 #Various routines to help scripts that create XMF files from H5 data
 # Standard modules
+from typing import List
 import xml.etree.ElementTree as et
+from dataclasses import dataclass
+import os
 
 # Third-party modules
 import numpy as np
@@ -9,6 +12,15 @@ import h5py
 # Kaipy modules
 import kaipy.kdefs as kdefs
 import kaipy.kaiH5 as kh5
+
+@dataclass
+class varVectorInfo:
+	name: str
+	h5fname: str
+	h5StepPath: str
+	loc: str  # "NODE" or "CELL"
+	dimStr: str
+	
 
 #Add grid info to step
 #Geom is topology subelement, iDims is grid size string
@@ -231,111 +243,88 @@ def AddVectors(Grid, fname, vIds, cDims, vDims, Nd, nStp):
 	Returns:
 		None
 	"""
-	# Velocity (2D)
-	if (Nd == 2) and ("Vx" in vIds) and ("Vy" in vIds):
+
+	STR_CELL = "Cell"
+	STR_NODE = "Node"
+
+	def setVecInfo(vNames: List, loc): 
+		if loc not in [STR_CELL, STR_NODE]:
+			print(f'AddVectors expects loc to be either "{STR_CELL}" or "{STR_NODE}" ')
+			quit()
+		joinStr = "JOIN($0"
+		for n in range(1,Nd):
+			joinStr += f", #{n}"
+		joinStr += ")"
+		print(joinStr)
 		vAtt = et.SubElement(Grid, "Attribute")
 		vAtt.set("Name", "VecV")
 		vAtt.set("AttributeType", "Vector")
-		vAtt.set("Center", "Cell")
+		vAtt.set("Center", loc)
 		fDI = et.SubElement(vAtt, "DataItem")
 		fDI.set("ItemType", "Function")
 		fDI.set("Dimensions", vDims)
-		fDI.set("Function", "JOIN($0 , $1)")
-		AddDI(fDI, fname, nStp, cDims, "Vx")
-		AddDI(fDI, fname, nStp, cDims, "Vy")
+		fDI.set("Function", joinStr)
+		for v in vNames:
+			AddDI(fDI, fname, nStp, cDims, v)
+
+
+	# Velocity (2D)
+	if (Nd == 2) and ("Vx" in vIds) and ("Vy" in vIds):
+		setVecInfo(["Vx", "Vy"], STR_CELL)
+		#vAtt = et.SubElement(Grid, "Attribute")
+		#vAtt.set("Name", "VecV")
+		#vAtt.set("AttributeType", "Vector")
+		#vAtt.set("Center", "Cell")
+		#fDI = et.SubElement(vAtt, "DataItem")
+		#fDI.set("ItemType", "Function")
+		#fDI.set("Dimensions", vDims)
+		#fDI.set("Function", "JOIN($0 , $1)")
+		#AddDI(fDI, fname, nStp, cDims, "Vx")
+		#AddDI(fDI, fname, nStp, cDims, "Vy")
 
 	# Velocity (3D)
 	if (Nd == 3) and ("Vx" in vIds) and ("Vy" in vIds) and ("Vz" in vIds):
-		vAtt = et.SubElement(Grid, "Attribute")
-		vAtt.set("Name", "VecV")
-		vAtt.set("AttributeType", "Vector")
-		vAtt.set("Center", "Cell")
-		fDI = et.SubElement(vAtt, "DataItem")
-		fDI.set("ItemType", "Function")
-		fDI.set("Dimensions", vDims)
-		fDI.set("Function", "JOIN($0 , $1 , $2)")
-		AddDI(fDI, fname, nStp, cDims, "Vx")
-		AddDI(fDI, fname, nStp, cDims, "Vy")
-		AddDI(fDI, fname, nStp, cDims, "Vz")
+		setVecInfo(["Vx", "Vy", "Vz"], STR_CELL)
+		#vAtt = et.SubElement(Grid, "Attribute")
+		#vAtt.set("Name", "VecV")
+		#vAtt.set("AttributeType", "Vector")
+		#vAtt.set("Center", "Cell")
+		#fDI = et.SubElement(vAtt, "DataItem")
+		#fDI.set("ItemType", "Function")
+		#fDI.set("Dimensions", vDims)
+		#fDI.set("Function", "JOIN($0 , $1 , $2)")
+		#AddDI(fDI, fname, nStp, cDims, "Vx")
+		#AddDI(fDI, fname, nStp, cDims, "Vy")
+		#AddDI(fDI, fname, nStp, cDims, "Vz")
 
 	# Magnetic field (2D)
 	if (Nd == 2) and ("Bx" in vIds) and ("By" in vIds):
-		vAtt = et.SubElement(Grid, "Attribute")
-		vAtt.set("Name", "VecB")
-		vAtt.set("AttributeType", "Vector")
-		vAtt.set("Center", "Cell")
-		fDI = et.SubElement(vAtt, "DataItem")
-		fDI.set("ItemType", "Function")
-		fDI.set("Dimensions", vDims)
-		fDI.set("Function", "JOIN($0 , $1)")
-		AddDI(fDI, fname, nStp, cDims, "Bx")
-		AddDI(fDI, fname, nStp, cDims, "By")
+		setVecInfo(["Bx", "By"], STR_CELL)
+		#vAtt = et.SubElement(Grid, "Attribute")
+		#vAtt.set("Name", "VecB")
+		#vAtt.set("AttributeType", "Vector")
+		#vAtt.set("Center", "Cell")
+		#fDI = et.SubElement(vAtt, "DataItem")
+		#fDI.set("ItemType", "Function")
+		#fDI.set("Dimensions", vDims)
+		#fDI.set("Function", "JOIN($0 , $1)")
+		#AddDI(fDI, fname, nStp, cDims, "Bx")
+		#AddDI(fDI, fname, nStp, cDims, "By")
 
 	if (Nd == 3) and ("Bx" in vIds) and ("By" in vIds) and ("Bz" in vIds):
-		vAtt = et.SubElement(Grid, "Attribute")
-		vAtt.set("Name", "VecB")
-		vAtt.set("AttributeType", "Vector")
-		vAtt.set("Center", "Cell")
-		fDI = et.SubElement(vAtt, "DataItem")
-		fDI.set("ItemType", "Function")
-		fDI.set("Dimensions", vDims)
-		fDI.set("Function", "JOIN($0 , $1 , $2)")
-		AddDI(fDI, fname, nStp, cDims, "Bx")
-		AddDI(fDI, fname, nStp, cDims, "By")
-		AddDI(fDI, fname, nStp, cDims, "Bz")
+		setVecInfo(["Bx", "By", "Bz"], STR_CELL)
+		#vAtt = et.SubElement(Grid, "Attribute")
+		#vAtt.set("Name", "VecB")
+		#vAtt.set("AttributeType", "Vector")
+		#vAtt.set("Center", "Cell")
+		#fDI = et.SubElement(vAtt, "DataItem")
+		#fDI.set("ItemType", "Function")
+		#fDI.set("Dimensions", vDims)
+		#fDI.set("Function", "JOIN($0 , $1 , $2)")
+		#AddDI(fDI, fname, nStp, cDims, "Bx")
+		#AddDI(fDI, fname, nStp, cDims, "By")
+		#AddDI(fDI, fname, nStp, cDims, "Bz")
 
-	#Velocity (2D)
-	if ( (Nd == 2) and ("Vx" in vIds) and ("Vy" in vIds) ):
-		vAtt = et.SubElement(Grid,"Attribute")
-		vAtt.set("Name","VecV")
-		vAtt.set("AttributeType","Vector")
-		vAtt.set("Center","Cell")
-		fDI = et.SubElement(vAtt,"DataItem")
-		fDI.set("ItemType","Function")
-		fDI.set("Dimensions",vDims)
-		fDI.set("Function","JOIN($0 , $1)")
-		AddDI(fDI,fname,nStp,cDims,"Vx")
-		AddDI(fDI,fname,nStp,cDims,"Vy")
-
-	#Velocity (3D)
-	if ( (Nd == 3) and ("Vx" in vIds) and ("Vy" in vIds) and ("Vz" in vIds)):
-		vAtt = et.SubElement(Grid,"Attribute")
-		vAtt.set("Name","VecV")
-		vAtt.set("AttributeType","Vector")
-		vAtt.set("Center","Cell")
-		fDI = et.SubElement(vAtt,"DataItem")
-		fDI.set("ItemType","Function")
-		fDI.set("Dimensions",vDims)
-		fDI.set("Function","JOIN($0 , $1 , $2)")
-		AddDI(fDI,fname,nStp,cDims,"Vx")
-		AddDI(fDI,fname,nStp,cDims,"Vy")
-		AddDI(fDI,fname,nStp,cDims,"Vz")
-
-	#Magnetic field (2D)
-	if ( (Nd == 2) and ("Bx" in vIds) and ("By" in vIds) ):
-		vAtt = et.SubElement(Grid,"Attribute")
-		vAtt.set("Name","VecB")
-		vAtt.set("AttributeType","Vector")
-		vAtt.set("Center","Cell")
-		fDI = et.SubElement(vAtt,"DataItem")
-		fDI.set("ItemType","Function")
-		fDI.set("Dimensions",vDims)
-		fDI.set("Function","JOIN($0 , $1)")
-		AddDI(fDI,fname,nStp,cDims,"Bx")
-		AddDI(fDI,fname,nStp,cDims,"By")
-
-	if ( (Nd == 3) and ("Bx" in vIds) and ("By" in vIds) and ("Bz" in vIds)):
-		vAtt = et.SubElement(Grid,"Attribute")
-		vAtt.set("Name","VecB")
-		vAtt.set("AttributeType","Vector")
-		vAtt.set("Center","Cell")
-		fDI = et.SubElement(vAtt,"DataItem")
-		fDI.set("ItemType","Function")
-		fDI.set("Dimensions",vDims)
-		fDI.set("Function","JOIN($0 , $1 , $2)")
-		AddDI(fDI,fname,nStp,cDims,"Bx")
-		AddDI(fDI,fname,nStp,cDims,"By")
-		AddDI(fDI,fname,nStp,cDims,"Bz")	
 
 #Decide on centering
 def getLoc(gDims, vDims):
@@ -414,3 +403,53 @@ def addHyperslab(Grid, vName, dSetDimStr, vdimStr, startStr, strideStr, numStr, 
 	datDI.set("Format", "HDF")
 	datDI.text = fileText
 
+
+def addVector3(Grid, vecInfo: varVectorInfo, nStp, precision=4):
+
+	varPath = os.path.join(vecInfo.h5fname+":", "Step#"+str(nStp), vecInfo.h5StepPath)
+
+	appendName = ['_x','_y','_z']
+	# Helper to create one component hyperslab
+	def make_component(component_index):
+
+		attr = et.Element(
+			"Attribute",
+			Name=vecInfo.name+appendName[component_index],
+			AttributeType="Scalar",
+			Center=vecInfo.loc,
+		)
+		hyperslab = et.SubElement(
+			attr,
+			"DataItem",
+			ItemType="HyperSlab",
+			Dimensions=vecInfo.dimStr,
+		)
+		# Slab definition (start, stride, count)
+		slab_def = et.SubElement(
+			hyperslab,
+			"DataItem",
+			Dimensions="3 3",
+			Format="XML",
+		)
+		slab_def.text = (
+			f"{component_index} 0 0\n"
+			f"1 1 1\n"
+			f"1 {vecInfo.dimStr}"
+		)
+		# Reference to full HDF5 dataset
+		data = et.SubElement(
+			hyperslab,
+			"DataItem",
+			Dimensions=f"3 {vecInfo.dimStr}",
+			NumberType="Float",
+			Precision=str(precision),
+			Format="HDF",
+		)
+		data.text = varPath.strip()
+		Grid.append(attr)
+
+	# Create X, Y, Z components
+	for i in range(3):
+		make_component(i)
+
+	#Grid.append(attr)

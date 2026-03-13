@@ -54,7 +54,7 @@ class H5Info(object):
 				UT = datetime.datetime.strptime(utTrim,'%Y-%m-%dT%H:%M:%S')
 				ut_arr[i] = UT
 		else:
-			ut_arr = ktools.MJD2UT(self.MJDs)
+			ut_arr = np.array(ktools.MJD2UT(self.MJDs))
 
 		self.UTs = ut_arr
 
@@ -417,7 +417,7 @@ def getTs(fname, sIds=None, aID="time", aDef=0.0, useTAC=True, useBars=True):
 	'''
 
 	if sIds is None:
-		nSteps, sIds = cntSteps(fname)
+		nSteps, sIds = cntSteps(fname,useTAC=useTAC)
 	Nt = len(sIds)
 	T = np.zeros(Nt)
 	CheckOrDie(fname)
@@ -571,7 +571,7 @@ def PullVarLoc(fname, vID, s0=None, slice=(), loc=None):
 	return V, loc
 
 #Get variable data
-def PullVar(fname, vID, s0=None, slice=()):
+def PullVar(fname, vID, s0=None, subG=None,slice=()):
 	'''
 	Pull variable data from HDF5 file.
 
@@ -592,7 +592,10 @@ def PullVar(fname, vID, s0=None, slice=()):
 			V = hf[vID][slice].T
 		else:
 			gId = "/Step#%d" % (s0)
-			V = hf[gId][vID][slice].T
+			if (subG is None):
+				V = hf[gId][vID][slice].T
+			else:
+				V = hf[gId][subG][vID][slice].T
 	return V
 
 #Get attribute data from Step#s0 or root (s0=None)
