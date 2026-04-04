@@ -937,17 +937,30 @@ def genSatCompPbsScript(scId, fdir, cmd, account='P28100045'):
 #PBS -N %s
 #PBS -j oe
 #PBS -q main
-#PBS -l walltime=1:00:00
+#PBS -l walltime=01:00:00
+#PBS -l job_priority=premium
 #PBS -l select=1:ncpus=1
 """
-    moduleString = """module purge
-module load ncarenv/23.06
-module load craype/2.7.20
-module load intel/2023.0.0
-module load ncarcompilers/1.0.0  # Must come after intel/2023.0.0
-module load hdf5/1.12.2
+    moduleString = """module --force purge
+###module load ncarenv/23.06
+###module load craype/2.7.20
+###module load intel/2023.0.0
+###module load ncarcompilers/1.0.0  # Must come after intel/2023.0.0
+###module load hdf5/1.12.2
+###module load cmake/3.26.3
+###module load geos/3.9.1  # Must come after intel/2023.0.0
+
+module load ncarenv/23.09
+module load craype/2.7.31
+module load conda/latest
 module load cmake/3.26.3
-module load geos/3.9.1  # Must come after intel/2023.0.0
+module load intel-classic/2023.2.1
+module load ncarcompilers/1.0.0
+module load cray-mpich/8.1.27
+module load mkl/2023.2.0
+module load netcdf-mpi/4.9.2
+module load hdf5-mpi/1.12.2
+module load esmf/8.6.0
 module list
 """
     commandString = """cd %s

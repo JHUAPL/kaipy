@@ -114,33 +114,67 @@ def main():
         if status['http']['status_code'] != 200 or data is None:
             print('No data available for', scId)
         else:
-            (scTrackName,xmlFileName,toRe) = scutils.createInputFiles(data,
-                scIds[scId],scId,mjdFileStart,secFileStart,
-                fdir,ftag,numSegments)
-            lockCmdName = os.path.join(fdir,'makeLock.sh')
-            fLock = open(lockCmdName,'w')
-            fLock.write("#!/bin/bash\ntouch $1")
-            fLock.close()
-            os.chmod(lockCmdName,0o775)
-            pbsName = scutils.genSatCompPbsScript(scId,fdir,cmd,account=acct)
-            pbsCmd = ['qsub','-J','1-'+str(numSegments),pbsName]
-            results = subprocess.run(pbsCmd,capture_output=True)
-            jobId = results.stdout.decode('utf-8').split('.')
-            pbsLockName = scutils.genSatCompLockScript(scId,fdir,account=acct)
-            pbsLockCmd = ['qsub','-W','depend=afterok:'+jobId[0],pbsLockName]
-            results = subprocess.run(pbsLockCmd,capture_output=True)
-            lockId = results.stdout.decode('utf-8').split('.')
-            lockFileName = os.path.join(fdir,scId+'.lock')
-            sucess = False
-            for check in np.arange(5):
-                if os.path.exists(lockFileName):
-                    sucess = True 
-                    break
-                else:
+            print("Found data for", scId)
+            expected = [
+                os.path.join(fdir, f"{scId}.{seg:04d}.sc.h5")
+                for seg in range(1, numSegments + 1)
+            ]
+            # If all segment files already exist, reuse them and skip PBS submission
+            if all(os.path.exists(f) for f in expected):
+                print("All segment files already exist for", scId, "- skipping PBS submission")
+                sucess = True
+                jobId = ["existing"]
+                lockId = ["existing"]
+            else:
+                print("Creating input files for", scId)
+                (scTrackName,xmlFileName,toRe) = scutils.createInputFiles(data,
+                    scIds[scId],scId,mjdFileStart,secFileStart,
+                    fdir,ftag,numSegments)
+                print("Created input files for", scId, "with", numSegments, "segments")
+
+                lockCmdName = os.path.join(fdir,'makeLock.sh')
+                fLock = open(lockCmdName,'w')
+                fLock.write("#!/bin/bash\ntouch $1")
+                fLock.close()
+                os.chmod(lockCmdName,0o775)
+                pbsName = scutils.genSatCompPbsScript(scId,fdir,cmd,account=acct)
+                pbsCmd = ['qsub','-J','1-'+str(numSegments),pbsName]
+                results = subprocess.run(pbsCmd,capture_output=True)
+                jobId = results.stdout.decode('utf-8').split('.')
+
+                pbsLockName = scutils.genSatCompLockScript(scId,fdir,account=acct)
+                pbsLockCmd = ['qsub','-W','depend=afterok:'+jobId[0],pbsLockName]
+                results = subprocess.run(pbsLockCmd,capture_output=True)
+                lockId = results.stdout.decode('utf-8').split('.')
+                
+                lockFileName = os.path.join(fdir,scId+'.lock')
+                sucess = False
+                for check in np.arange(360):
+                    print("Check for the "+str(check)+"th time for PBS job completion for", scId)
+                    if all(os.path.exists(f) for f in expected):
+#                    if os.path.exists(lockFileName):
+                        sucess = True 
+                        break
                     time.sleep(60)
+                if sucess:
+                    print("Successfully completed PBS jobs for", scId)
+                    
             if sucess:
+                Re = 6380.0
+                toRe = 1.0
+                if 'UNITS' in data['Ephemeris'].attrs:
+                    if "km" in data['Ephemeris'].attrs['UNITS']:
+                        toRe = 1.0 / Re
+                elif 'UNIT_PTR' in data['Ephemeris'].attrs:
+                    if data[data['Ephemeris'].attrs['UNIT_PTR']][0]:
+                        toRe = 1.0 / Re
+
+                print("Merging files for", scId)
                 h5name = scutils.mergeFiles(scId,fdir,numSegments)
+                print("Merged files into", h5name)
+                print("Adding GAMERA data to", h5name)
                 scutils.addGAMERA(data,scIds[scId],h5name)
+                print("GAMERA data added to", scId, "data structure")
                 scutils.matchUnits(data)
                 cdfname = os.path.join(fdir, scId + '.comp.cdf')
                 if os.path.exists(cdfname):
