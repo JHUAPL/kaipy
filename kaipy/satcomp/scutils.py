@@ -942,14 +942,6 @@ def genSatCompPbsScript(scId, fdir, cmd, account='P28100045'):
 #PBS -l select=1:ncpus=1
 """
     moduleString = """module --force purge
-###module load ncarenv/23.06
-###module load craype/2.7.20
-###module load intel/2023.0.0
-###module load ncarcompilers/1.0.0  # Must come after intel/2023.0.0
-###module load hdf5/1.12.2
-###module load cmake/3.26.3
-###module load geos/3.9.1  # Must come after intel/2023.0.0
-
 module load ncarenv/23.09
 module load craype/2.7.31
 module load conda/latest

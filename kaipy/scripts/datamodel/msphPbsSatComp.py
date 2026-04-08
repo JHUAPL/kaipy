@@ -130,7 +130,6 @@ def main():
                 (scTrackName,xmlFileName,toRe) = scutils.createInputFiles(data,
                     scIds[scId],scId,mjdFileStart,secFileStart,
                     fdir,ftag,numSegments)
-                print("Created input files for", scId, "with", numSegments, "segments")
 
                 lockCmdName = os.path.join(fdir,'makeLock.sh')
                 fLock = open(lockCmdName,'w')
@@ -169,27 +168,19 @@ def main():
                     if data[data['Ephemeris'].attrs['UNIT_PTR']][0]:
                         toRe = 1.0 / Re
 
-                print("Merging files for", scId)
                 h5name = scutils.mergeFiles(scId,fdir,numSegments)
-                print("Merged files into", h5name)
-                print("Adding GAMERA data to", h5name)
                 scutils.addGAMERA(data,scIds[scId],h5name)
-                print("GAMERA data added to", scId, "data structure")
                 scutils.matchUnits(data)
                 cdfname = os.path.join(fdir, scId + '.comp.cdf')
                 if os.path.exists(cdfname):
                     print('Deleting %s' % cdfname)
                     os.system('rm %s' % cdfname)
-                print('Creating CDF file',cdfname,'with',scId,'and GAMERA data')
                 dm.toCDF(cdfname,data)
                 plotname = os.path.join(fdir,scId+'.png')
-                print('Plotting results to',plotname)
                 kv.compPlot(plotname,scId,data)
-                print('Computing Errors')
                 errname = os.path.join(fdir,scId+'-error.txt')
                 scutils.errorReport(errname,scId,data)
                 plotname = os.path.join(fdir,scId+'-traj.png')
-                print('Plotting trajectory to',plotname)
                 kv.trajPlot(plotname,scId,data,toRe)
                 if not keep:
                     h5parts = glob.glob(os.path.join(fdir,scId)+'.*.sc.h5')
