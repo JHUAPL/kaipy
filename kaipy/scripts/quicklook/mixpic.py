@@ -123,7 +123,7 @@ def create_command_line_parser():
     )
     parser.add_argument(
         '--nPP', type=float, metavar="nPP", default=0,
-        help="Plasmasphere density contour to show (default: %(default)/cc not shown)"
+        help="Plasmasphere density contour to show (default: %(default)s /cc, not shown)"
     )
     parser.add_argument(
         '-MNDF', action='store_true', default=False,
