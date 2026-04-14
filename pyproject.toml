@@ -5,6 +5,14 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools]
 include-package-data = true
 
+[tool.setuptools.package-data]
+"kaipy.satcomp" = ["*.json"]
+"kaipy.gamera" = ["*.txt"]
+"kaipy.raiju.waveModel" = ["*.txt"]
+"kaipy.rcm" = ["enchan.dat", "dktable", "rcmlas1"]
+"kaipy.rcm.wmutils" = ["*.txt", "*.h5"]
+"kaipy.cmaps" = ["*.txt"]
+
 [project]
 name = "kaipy"
 version = "1.1.5"
@@ -25,22 +33,27 @@ dependencies = [
     "cartopy",
     "cdasws",
     "cmasher",
-    "configparser",
     "h5py",
     "jupyterlab",
     "matplotlib",
     "pandas",
     "progressbar",
     "pyspedas",
-    "pytest",
     "slack_sdk",
     "spacepy",
-    "sphinx-rtd-theme",
-    "sphinxcontrib-autoprogram",
     "sunpy",
     "gfz-api-client",
     "supermag-api"
 ]
+
+[project.optional-dependencies]
+test = ["pytest"]
+docs = ["sphinx", "sphinx-rtd-theme", "sphinxcontrib-autoprogram"]
+dev = ["pytest", "sphinx-rtd-theme", "sphinxcontrib-autoprogram"]
+
+[project.urls]
+Homepage = "https://github.com/JHUAPL/kaipy"
+Documentation = "https://kaipy-docs.readthedocs.io"
 
 [tool.pytest.ini_options]
 addopts = [
@@ -91,6 +104,7 @@ gamerrpic                 = "kaipy.scripts.quicklook.gamerrpic:main"
 gamsphVid                 = "kaipy.scripts.quicklook.gamsphVid:main"
 heliomovie                = "kaipy.scripts.quicklook.heliomovie:main"
 heliopic                  = "kaipy.scripts.quicklook.heliopic:main"
+mageDash                  = "kaipy.scripts.quicklook.mageDash:main"
 mixpic                    = "kaipy.scripts.quicklook.mixpic:main"
 msphpic                   = "kaipy.scripts.quicklook.msphpic:main"
 raijupic                  = "kaipy.scripts.quicklook.raijupic:main"
