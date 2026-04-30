@@ -682,7 +682,7 @@ def create_command_line_parser():
     return parser
 
 def main():
-    """This happens when you run this file from the command line instead of using it as a """
+    """This happens when you run this file from the command line instead of using it as a library"""
     # Set up the command-line parser.
     parser = create_command_line_parser()
     args = parser.parse_args()
