@@ -100,7 +100,7 @@ def main():
 	Tsec = kh5.PullVar(swIn,"T")
 	SYMH = kh5.PullVar(swIn,"symh")
 	if ('Interped' in varlist):
-		pltInterp = kh5.PullVar(swIn,"Interped")
+		pltInterp = kh5.PullVar(swIn,"Interped")*0
 	else:
 		pltInterp = 0*D
 	doEps = False

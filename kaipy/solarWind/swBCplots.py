@@ -217,7 +217,7 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
                 t0fmt='%Y-%m-%d %H:%M:%S',
                 utfmt='%H:%M\n%Y-%m%d',
                 title="Solar Wind",
-                doTrim=True,doEps=False,returnAxs=False):
+                doTrim=True,doEps=False,returnAxs=False,lowMachShade=None):
     """
     Plot solar wind parameters over a specified time period.
 
@@ -243,6 +243,7 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
         doTrim (bool, optional): Whether to trim the plot or not.
         doEps (bool, optional): Whether to save the plot in EPS format or not.
         returnAxs (bool, optional): Whether to return the axes objects or not.
+        lowMachShade (array-like, optional): Boolean array indicating low Mach number regions to shade red.
 
     Returns:
         axDict (dict): Dictionary containing the axes objects if returnAxs is True.
@@ -296,6 +297,8 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
     ax11.set_ylim(np.min(D)-0.05*Dlim,np.max(D)+0.05*Dlim)
     ax11.tick_params(axis="x",direction="in")
     ax11.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax11.get_xaxis_transform())
+    if lowMachShade is not None:
+        ax11.fill_between(utall, 0, 1, where=lowMachShade, alpha=0.3, color='red', transform=ax11.get_xaxis_transform())
     plt.setp(ax11.get_xticklabels(),visible=False)
     ax11.legend(ncol=len(smlabel), bbox_to_anchor=(0.5,1),loc='lower center', fontsize='small')
     
@@ -304,6 +307,8 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
     kv.SetAxLabs(ax21,"","T [MK]",doBot=True,doLeft=False)
     ax21.tick_params(axis="x",direction="in")
     ax21.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax21.get_xaxis_transform())
+    if lowMachShade is not None:
+        ax21.fill_between(utall, 0, 1, where=lowMachShade, alpha=0.3, color='red', transform=ax21.get_xaxis_transform())
     plt.setp(ax21.get_xticklabels(),visible=False)
     
     ax31.plot(utall,Pram,color=clrs[3])
@@ -311,6 +316,8 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
     kv.SetAxLabs(ax31,"","Dynamic P [nPa]",doBot=True,doLeft=True)
     ax31.tick_params(axis="x",direction="in")
     ax31.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax31.get_xaxis_transform())
+    if lowMachShade is not None:
+        ax31.fill_between(utall, 0, 1, where=lowMachShade, alpha=0.3, color='red', transform=ax31.get_xaxis_transform())
     plt.setp(ax31.get_xticklabels(),visible=False)
     
     vScl = 1.0e-3

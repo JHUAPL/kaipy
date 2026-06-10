@@ -204,6 +204,7 @@ class ARTEMIS(OMNI):
         ]
         # Fetch THEMIS data for selected spacecraft
         probe = spacecrafts[self.selected_spacecraft][2]
+        #probe = 'b'
         if probe is None:
             raise ValueError(f"THEMIS data not available for {self.selected_spacecraft}")
                 
@@ -222,6 +223,24 @@ class ARTEMIS(OMNI):
         peem_qual = mom[f'th{probe}_peem_data_quality'][:]
         peim_qual = mom[f'th{probe}_peim_data_quality'][:]
 
+        # Diagnostic: Print unique quality flag values with counts
+        print(f"\n=== DATA QUALITY FLAG ANALYSIS ===")
+        fgm_vals, fgm_counts = numpy.unique(fgm_qual, return_counts=True)
+        print(f"FGM quality flag counts:")
+        for val, count in zip(fgm_vals, fgm_counts):
+            print(f"  Value {int(val):6d}: {count:7d} occurrences ({100*count/len(fgm_qual):5.2f}%)")
+        
+        peem_vals, peem_counts = numpy.unique(peem_qual, return_counts=True)
+        print(f"PEEM quality flag counts:")
+        for val, count in zip(peem_vals, peem_counts):
+            print(f"  Value {int(val):6d}: {count:7d} occurrences ({100*count/len(peem_qual):5.2f}%)")
+        
+        peim_vals, peim_counts = numpy.unique(peim_qual, return_counts=True)
+        print(f"PEIM quality flag counts:")
+        for val, count in zip(peim_vals, peim_counts):
+            print(f"  Value {int(val):6d}: {count:7d} occurrences ({100*count/len(peim_qual):5.2f}%)")
+        print(f"====================================\n")
+
         # Load variables
         themis_bfield = f'th{probe}_fgs_gsm'  # Magnetic field in GSM coordinates
         themis_ionT = f'th{probe}_peim_t3_mag'  # Ion temperature in Kelvin
@@ -233,19 +252,37 @@ class ARTEMIS(OMNI):
         Themis_Vel = mom[themis_ivel]
         Thms_temp = mom[themis_ionT]
 
-        # Mask bad data
-        mask = (fgm_qual != 0)
+        # Mask bad data (allow FGM quality flags 0 and 2)
+        mask = (fgm_qual != 0) & (fgm_qual != 2)
         ThemisB[mask, :] = np.nan
 
-        mask = (peim_qual != 0)
+        mask = (peim_qual != 0) & (peim_qual != 16)
         Thms_temp[mask] = np.nan
         Thms_temp[Thms_temp < 0] = np.nan
 
-        mask = (peem_qual != 0)
+        mask = (peem_qual != 0) & (peem_qual != 16)
         Themis_Vel[mask, 0] = np.nan
         Themis_Vel[mask, 1] = np.nan
         Themis_Vel[mask, 2] = np.nan
         Themis_Ne[mask] = np.nan
+
+        # Additional check: NaN data where |Vy| or |Vz| > |Vx| (unphysical velocity profile)
+        vx_abs = np.abs(Themis_Vel[:, 0])
+        vy_abs = np.abs(Themis_Vel[:, 1])
+        vz_abs = np.abs(Themis_Vel[:, 2])
+        v_mag = np.sqrt(Themis_Vel[:, 0]**2 + Themis_Vel[:, 1]**2 + Themis_Vel[:, 2]**2)
+        
+        # Check if perpendicular components are too large or Vx is too small
+        bad_vel = (vy_abs > vx_abs) | (vz_abs > vx_abs) | (Themis_Vel[:, 0] > 0) | (vx_abs < 0.75 * v_mag)
+        # Also NaN if Vx < 75% of total speed (too oblique)
+        
+        Themis_Vel[bad_vel, :] = np.nan
+        Themis_Ne[bad_vel] = np.nan
+        Thms_temp[bad_vel] = np.nan
+        bad_ne = Themis_Ne < 1.0
+        Themis_Vel[bad_ne, :] = np.nan
+        Thms_temp[bad_ne] = np.nan
+        Themis_Ne[bad_ne] = np.nan
 
         def extract_scalar(v):
             if v is None:
@@ -467,7 +504,8 @@ class ARTEMIS(OMNI):
 
         Args:
             startDate (datetime): The start date of the data.
-            trange (list): Time range [start, end].
+            t0 (datetime): The start time of the data range.
+            t1 (datetime): The end time of the data range.
 
         Returns:
             None

@@ -23,6 +23,8 @@ import sys
 # Third-party modules
 import numpy as np
 import h5py
+import matplotlib
+matplotlib.use('Agg')  # Non-interactive backend for fast file-only plotting
 import matplotlib.pyplot as plt
 from astropy.time import Time
 from cdasws import CdasWs
@@ -68,6 +70,7 @@ def bxFit(sw, fileType, filename):
     bxPlotFilename = os.path.basename(filename) + '_bxFit.png'
     print('Saving "%s"' % bxPlotFilename)
     plt.savefig(bxPlotFilename)
+    plt.close()
 
     return coef
 
@@ -146,6 +149,7 @@ def create_command_line_parser():
     parser.add_argument('-bx', action='store_true',default=False,help="Include Bx through ByC and BzC fit coefficients (default: %(default)s)")
     parser.add_argument('-bs', action='store_false',default=True,help="Include Bowshock location (default: %(default)s)")
     parser.add_argument('-interp', action='store_true',default=False,help="Include shaded region on plots where data is interpolated (default: %(default)s)")
+    parser.add_argument('-lowmach', action='store_true',default=False,help="Shade regions red where magnetosonic Mach number is below 1.5 (default: %(default)s)")
     parser.add_argument('-filter', action='store_true',default=False,help="Include additional filtering of data to remove outlier points (default: %(default)s)")
     parser.add_argument('-sig',type=float,metavar="sigma",default=sigma,help="N used in N*sigma used for filtering threshold above which will be thrown out (default: %(default)s)")
     parser.add_argument('-eps', action="store_true",default=False,help="Output eps figure. (default: %(default)s)")
@@ -172,6 +176,7 @@ def main():
     includeBx = args.bx
     doBs = args.bs
     plotInterped = args.interp
+    plotLowMach = args.lowmach
     doCoarseFilter = args.filter
     sigma = args.sig
     doEps = args.eps
@@ -388,6 +393,11 @@ def main():
         # calculating fast magnetosonic mach number
         mfast = np.sqrt((vx**2+vy**2+vz**2)/(cs**2+va**2))
 
+        # Identify low Mach regions (after mfast calculation)
+        pltLowMach = np.zeros(len(mfast),dtype=bool)
+        if (plotLowMach):
+            pltLowMach = (mfast < minMfast)
+
         #initalize matrix to hold solar wind data
         if doBs:
             lfmD = np.zeros((n.shape[0],21))
@@ -448,7 +458,7 @@ def main():
         for i,time in enumerate(time_arr):
             if mfast[i] < minMfast:
                 nSub += 1
-                vxSub.append(v_sm[0])
+                vxSub.append(v_sm[0][i])
 
         if nSub > 0:
             import kaipy.gamera.gamGrids as gg
@@ -482,13 +492,11 @@ def main():
             T = (lfmD[:,0]-TsL+TsG)
 
         #Calculating time in UT
-        UT = []
-        [UT.append(np.bytes_(date+datetime.timedelta(seconds=i)).strip()) for i in T]
+        UT = np.array([np.bytes_(date+datetime.timedelta(seconds=i)).strip() for i in T])
 
         #Calculating time in MJD
-        MJD = []
         mjdRef=Time(date).mjd
-        [MJD.append(mjdRef+i/86400.0) for i in T]
+        MJD = mjdRef + np.array(T)/86400.0
 
         #Density, temperature, magnetic field, and tilt don't require scaling
         D   = lfmD[:,1]
@@ -531,9 +539,9 @@ def main():
 
         print('Saving "%s"' % swPlotFilename)
         if doBs:
-            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,xBS,yBS,zBS,doEps=doEps)
+            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,xBS,yBS,zBS,doEps=doEps,lowMachShade=pltLowMach)
         else:
-            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,doEps=doEps)
+            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,doEps=doEps,lowMachShade=pltLowMach)
 
         print("Writing Gamera solar wind to %s"%(fOut))
         with h5py.File(fOut,'w') as hf:
@@ -572,6 +580,12 @@ def main():
 
 def getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode):
     
+    # Shared locals used in both normal and fallback paths.
+    fmt = '%Y-%m-%dT%H:%M:%S'
+    t0Str = t0.strftime(fmt)
+    t1Str = t1.strftime(fmt)
+    client = GFZClient()
+
     try:
         
         cdas = CdasWs()
@@ -618,7 +632,6 @@ def getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode):
             f107min = np.interp(time_arr, t107min[f107 < maxf107]*60.0, f107[f107 < maxf107] )
 
         kp = data['KP1800']
-        client = GFZClient()
         if (np.all(kp == 99)):
             try:
                     (time,index,status) = client.get_kp_index(starttime=t0Str, endtime=t1Str, index='Kp')
@@ -659,6 +672,7 @@ def getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode):
                     printErrMsg('Issue pulling f10.7 and kp data from OMNI, need to be set manually.')
 
                 print(Color.DARKCYAN+"+'!!!!!!!!!! Issue pulling f10.7 and kp data from OMNI, setting manually"+Color.END)
+                print(Color.DARKCYAN+f"\tUnderlying error: {e}"+Color.END)
                 #totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
                 #time_arr = np.arange(totalMin)
                 #totalMin = totalMin-1
