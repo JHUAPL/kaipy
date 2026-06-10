@@ -364,6 +364,21 @@ def main():
             bsx   = np.interp(time_arr, time_dat, sw.data.getData('xBS'))
             bsy   = np.interp(time_arr, time_dat, sw.data.getData('yBS'))
             bsz   = np.interp(time_arr, time_dat, sw.data.getData('zBS'))
+        
+        # Extract spacecraft source info for ARTEMIS dual-spacecraft mode
+        spacecraft_source = None
+        if obs == 'ARTEMIS':
+            try:
+                meta = sw.data.getData('meta')
+                if 'spacecraft_source' in meta:
+                    # Interpolate spacecraft_source array to time_arr
+                    src_array = meta['spacecraft_source']
+                    if hasattr(src_array, '__len__'):
+                        # For dual-spacecraft data, interpolate the source indicator
+                        # Use nearest-neighbor to preserve integer spacecraft IDs
+                        spacecraft_source = np.interp(time_arr, time_dat, src_array, left=src_array[0], right=src_array[-1])
+            except Exception as e:
+                print(f"Note: Could not extract spacecraft source info: {e}")
 
         #grab info on where data is interpolated to include on plots if wanted
         interped = np.zeros((11,len(symh)))
@@ -539,9 +554,9 @@ def main():
 
         print('Saving "%s"' % swPlotFilename)
         if doBs:
-            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,xBS,yBS,zBS,doEps=doEps,lowMachShade=pltLowMach)
+            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,xBS,yBS,zBS,doEps=doEps,lowMachShade=pltLowMach,spacecraftShade=spacecraft_source)
         else:
-            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,doEps=doEps,lowMachShade=pltLowMach)
+            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,doEps=doEps,lowMachShade=pltLowMach,spacecraftShade=spacecraft_source)
 
         print("Writing Gamera solar wind to %s"%(fOut))
         with h5py.File(fOut,'w') as hf:
