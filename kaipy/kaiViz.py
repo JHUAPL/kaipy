@@ -262,33 +262,23 @@ def reWrap(V):
 #Wrapper to save (and trim) figure
 def savePic(fOut, dpiQ=300, doTrim=True, bLenX=20, bLenY=None, doClose=False, doEps=False, saveFigure=None):
     """
-    Save a matplotlib figure to a file.
-
-    Parameters:
-        fOut (str): The output file path.
-        dpiQ (int): The resolution of the saved figure in dots per inch (default: 300).
-        doTrim (bool): Whether to trim the saved figure (default: True).
-        bLenX (int): The length of the x-axis trim boundary (default: 20).
-        bLenY (int): The length of the y-axis trim boundary (default: None).
-        doClose (bool): Whether to close all figures after saving (default: False).
-        doEps (bool): Whether to save the figure in EPS format (default: False).
-        saveFigure (matplotlib figure): A predefined figure to plot into (default: None).
-
-    Returns:
-        Image File saved to disk.
+    Optimized savePic that uses Matplotlib's native tight-bbox engine to 
+    eliminate ImageMagick file-locking race conditions.
     """
+    # Use 'tight' bounding box if trimming is requested to eliminate trimFig
+    bbox = 'tight' if doTrim else None
+    pad = 0.1 if doTrim else 0.0
+
     if doEps:
         if saveFigure is None:
-            plt.savefig(fOut, dpi=dpiQ, format='eps')
+            plt.savefig(fOut, dpi=dpiQ, format='eps', bbox_inches=bbox, pad_inches=pad)
         else:
-            saveFigure.savefig(fOut, dpi=dpiQ, format='eps')
+            saveFigure.savefig(fOut, dpi=dpiQ, format='eps', bbox_inches=bbox, pad_inches=pad)
     else:
         if saveFigure is None:
-            plt.savefig(fOut, dpi=dpiQ)
+            plt.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
         else:
-            saveFigure.savefig(fOut, dpi=dpiQ)
-        if doTrim:
-            trimFig(fOut, bLenX, bLenY)
+            saveFigure.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
 
     if doClose:
         if saveFigure is None:

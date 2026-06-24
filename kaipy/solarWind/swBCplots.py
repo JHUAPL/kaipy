@@ -348,24 +348,28 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
         ax41.axhline(y=0.0, color='black', linestyle='--',alpha=0.6,linewidth=0.9)
         kv.SetAxLabs(ax41,"","BowS [RE]",doBot=True,doLeft=False)
         ax41.tick_params(axis="x",direction="in")
-        ax41.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax41.get_xaxis_transform())
         
         # Shade based on which spacecraft was used (for multi-spacecraft obs)
         if spacecraftShade is not None:
+            spacecraftShade = np.asarray(spacecraftShade)
             # Generalized for any number of spacecraft
-            unique_scs = np.unique(spacecraftShade[~np.isnan(spacecraftShade)])
+            finite_mask = np.isfinite(spacecraftShade)
+            unique_scs = np.unique(np.rint(spacecraftShade[finite_mask]).astype(int))
             # Define a colormap for spacecraft (up to 6 different spacecraft)
-            sc_colors = ['#e7e7e7', '#ffcccc', '#ccccff', '#ccffcc', '#ffffcc', '#ffccff']
+            # Colors indexed by spacecraft ID (1-based):
+            # ID 1 = ARTEMIS P1 (amber), ID 2 = ARTEMIS P2 (teal),
+            # ID 3 = MMS (coral-red), ID 4-6 = spares.
+            sc_colors = ['#f6bd60', '#84a59d', '#f28482', '#6d597a', '#4ea8de', '#90be6d']
             
             for sc_id in unique_scs:
                 sc_id = int(sc_id)
                 if sc_id > 0 and sc_id <= len(sc_colors):
-                    mask = spacecraftShade == sc_id
-                    ax41.fill_between(utall, 0, 1, where=mask, alpha=0.25, color=sc_colors[sc_id-1],
-                                     transform=ax41.get_xaxis_transform(), label=f'Spacecraft {sc_id}')
+                    mask = np.rint(spacecraftShade).astype(int) == sc_id
+                    ax41.fill_between(utall, 0, 1, where=mask, alpha=0.45, color=sc_colors[sc_id-1],
+                                     transform=ax41.get_xaxis_transform(), label=f'Spacecraft {sc_id}', zorder=0.5)
             
-            # Add legend for spacecraft if more than one
-            if len(unique_scs) > 1:
+            # Add legend for spacecraft IDs shown in shading.
+            if np.any((unique_scs > 0) & (unique_scs <= len(sc_colors))):
                 ax41.legend(loc='upper left', fontsize=8, framealpha=0.9)
         
         plt.setp(ax41.get_xticklabels(),visible=False)

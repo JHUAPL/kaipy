@@ -36,7 +36,20 @@ from  kaipy.solarWind.OMNI import OMNI
 from  kaipy.solarWind.WIND import WIND
 from  kaipy.solarWind.SWPC import DSCOVRNC
 from kaipy.solarWind.ARTEMIS import ARTEMIS
+from kaipy.solarWind.THMMS import THMMS
 from gfz_client import GFZClient
+
+
+import spacepy.coordinates as spc
+
+if hasattr(spc, 'igrf_years') and 2026 not in spc.igrf_years:
+    if isinstance(spc.igrf_years, list):
+        spc.igrf_years.append(2026)
+    elif isinstance(spc.igrf_years, np.ndarray):
+        spc.igrf_years = np.append(spc.igrf_years, 2026)
+
+if hasattr(spc, 'IGRF_MAX_YEAR'):
+    spc.IGRF_MAX_YEAR = 2031.0
 
 cdas = CdasWs()
 
@@ -292,6 +305,15 @@ def main():
 
         deltaT = "seconds"
 
+    elif (obs == 'THMMS'):
+        fileType = 'THMMS'
+
+        print('Retrieving THMMS (ARTEMIS+MMS) solar wind data from CDAWeb')
+        sw = THMMS(t0, t1)
+        filename = fileType
+
+        deltaT = "seconds"
+
     elif (obs == 'DSCOVRNC'):
         fileType = 'SWPC'
         fileType2 = 'DSCOVRNC'
@@ -319,12 +341,15 @@ def main():
             print("\tNot using Bx fields")
             bCoef = [0.0, 0.0, 0.0]
 
-        # Preload the time array
+        # Preload the time array (Currently in minutes from the base class)
         time_dat = sw.data.getData('time_min')
 
-        # Interpolate to integer:
-        time_arr = range(int(time_dat.min()),
-            int(time_dat.max()) )
+        # If we are doing a 1-second high-res grid, convert time_dat to seconds first
+        if deltaT == "seconds":
+            time_dat = time_dat * 60.0
+
+        # Interpolate to integer (This now gives 1-sec steps for THMMS, 1-min steps for OMNI)
+        time_arr = range(int(time_dat.min()), int(time_dat.max()))
         
         kpmin, f107min = getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode)
 
@@ -367,18 +392,65 @@ def main():
         
         # Extract spacecraft source info for ARTEMIS dual-spacecraft mode
         spacecraft_source = None
-        if obs == 'ARTEMIS':
+        if obs in ('ARTEMIS', 'THMMS'):
             try:
                 meta = sw.data.getData('meta')
                 if 'spacecraft_source' in meta:
-                    # Interpolate spacecraft_source array to time_arr
+                    # Map spacecraft_source array to time_arr while preserving discrete IDs.
                     src_array = meta['spacecraft_source']
-                    if hasattr(src_array, '__len__'):
-                        # For dual-spacecraft data, interpolate the source indicator
-                        # Use nearest-neighbor to preserve integer spacecraft IDs
-                        spacecraft_source = np.interp(time_arr, time_dat, src_array, left=src_array[0], right=src_array[-1])
+                    if hasattr(src_array, '__len__') and len(src_array) == len(time_dat):
+                        # Nearest-neighbor on native time grid keeps transitions crisp.
+                        td = np.asarray(time_dat)
+                        sa = np.asarray(src_array).astype(int)
+                        ta = np.asarray(list(time_arr), dtype=float)
+                        right_idx = np.searchsorted(td, ta, side='left')
+                        right_idx = np.clip(right_idx, 0, len(td) - 1)
+                        left_idx = np.clip(right_idx - 1, 0, len(td) - 1)
+                        use_left = np.abs(ta - td[left_idx]) <= np.abs(td[right_idx] - ta)
+                        nearest_idx = np.where(use_left, left_idx, right_idx)
+                        spacecraft_source = sa[nearest_idx]
+                    elif hasattr(src_array, '__len__') and len(src_array) > 0:
+                        # Fallback for length mismatch: nearest-neighbor in a normalized index space.
+                        src_idx = np.linspace(time_dat.min(), time_dat.max(), len(src_array))
+                        si = np.asarray(src_idx)
+                        sa = np.asarray(src_array).astype(int)
+                        ta = np.asarray(list(time_arr), dtype=float)
+                        right_idx = np.searchsorted(si, ta, side='left')
+                        right_idx = np.clip(right_idx, 0, len(si) - 1)
+                        left_idx = np.clip(right_idx - 1, 0, len(si) - 1)
+                        use_left = np.abs(ta - si[left_idx]) <= np.abs(si[right_idx] - ta)
+                        nearest_idx = np.where(use_left, left_idx, right_idx)
+                        spacecraft_source = sa[nearest_idx]
+
+                    # Fill only short interior 0-id holes for plotting continuity.
+                    if spacecraft_source is not None and len(spacecraft_source) > 0:
+                        sc = spacecraft_source.copy()
+                        max_hole = 60  # points (~1 minute when plotted at 1 Hz)
+                        i = 0
+                        while i < len(sc):
+                            if sc[i] != 0:
+                                i += 1
+                                continue
+                            s = i
+                            while i < len(sc) and sc[i] == 0:
+                                i += 1
+                            e = i - 1
+                            run_len = e - s + 1
+                            left_val = sc[s - 1] if s > 0 else 0
+                            right_val = sc[e + 1] if e + 1 < len(sc) else 0
+                            # Fill only short interior runs with consistent neighbors.
+                            if run_len <= max_hole and left_val > 0 and right_val > 0 and left_val == right_val:
+                                sc[s:e + 1] = left_val
+                        spacecraft_source = sc
             except Exception as e:
                 print(f"Note: Could not extract spacecraft source info: {e}")
+
+        if spacecraft_source is not None:
+            uniq_sc = np.unique(spacecraft_source[np.isfinite(spacecraft_source)])
+            c1 = int(np.sum(spacecraft_source == 1))
+            c2 = int(np.sum(spacecraft_source == 2))
+            c0 = int(np.sum(spacecraft_source == 0))
+            print(f"Spacecraft IDs used for plotting: {uniq_sc.tolist()} (counts: id1={c1}, id2={c2}, id0={c0})")
 
         #grab info on where data is interpolated to include on plots if wanted
         interped = np.zeros((11,len(symh)))
@@ -433,7 +505,11 @@ def main():
         v_sm = sw._gsm2sm(full_dates, vx,vy,vz)
         b_sm = sw._gsm2sm(full_dates, bx,by,bz)
         if doBs:
-            bs_sm = sw._gsm2sm(full_dates, bsx,bsy,bsz)
+            if obs == 'ARTEMIS':
+                # ARTEMIS doBs is propagated observation position; keep X=target plane.
+                bs_sm = (bsx, bsy, bsz)
+            else:
+                bs_sm = sw._gsm2sm(full_dates, bsx,bsy,bsz)
         tilt = sw._getTiltAngle(full_dates)
 
         
