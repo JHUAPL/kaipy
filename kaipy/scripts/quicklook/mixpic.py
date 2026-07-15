@@ -364,6 +364,13 @@ def makePlot(i, remixFile, nStp, args, varDict):
         kv.savePic(outPath)
         os.fsync(os.open(outPath, os.O_WRONLY))  # Ensure data is flushed to disk
 
+        # Release this hemisphere's lazily-loaded Step datasets (e.g.
+        # 'Pedersen conductance NORTH') now that its plots are saved, so
+        # they don't stay resident in memory while the other hemisphere
+        # is read and plotted. Grid coordinates ('X','Y','R','THETA') are
+        # kept since ion.plot() needs them again for the next hemisphere.
+        ion.ion.clear_cache()
+
     plt.close(fig)
     return 1
 

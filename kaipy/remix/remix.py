@@ -1,6 +1,7 @@
 
 # Standard modules
 import sys
+import collections.abc
 
 # Third-party modules
 import h5py
@@ -12,6 +13,7 @@ import cmasher as cmr
 
 # Kaipy modules
 from kaipy.kdefs import RionE, REarth
+from kaipy.remix._gridutils import _grid_to_spherical
 
 Ri      = RionE          # radius of ionosphere in 1000km
 Re      = REarth*1.e-6   # radius of Earth in 1000km
@@ -23,6 +25,76 @@ facCM = cm.RdBu_r
 flxCM = cm.inferno
 eflxCM = plt.get_cmap('cmr.seaweed')
 
+
+class LazyIonData(collections.abc.Mapping):
+	r"""
+	Lazily-loading, read-only mapping over the REMIX ionosphere Step data.
+
+	Grid coordinates ('X', 'Y', 'R', 'THETA') are read once at construction
+	time since they are small and used throughout the remix class. Every
+	other dataset in the requested Step group (e.g. 'Pedersen conductance
+	NORTH') is read from the HDF5 file only the first time it is accessed
+	via __getitem__ (e.g. ion['Pedersen conductance NORTH']), then cached
+	in memory for the lifetime of this object.
+
+	The underlying HDF5 file is opened and closed for every read; it is
+	never held open on self. This makes instances of this class safe to
+	create and use independently inside separate worker processes (e.g.
+	multiprocessing.Pool), since no open file handle needs to be shared
+	or pickled across process boundaries.
+
+	Args:
+		h5file (str): The path to the REMIX file in HDF5 format.
+		step (int): The step number of the data to be loaded.
+	"""
+
+	def __init__(self, h5file, step):
+		self.h5file = h5file
+		self.step = step
+		self._group = 'Step#%d' % step
+		self._cache = {}
+
+		with h5py.File(h5file, 'r') as f:
+			self._cache['X'] = f['X'][:]
+			self._cache['Y'] = f['Y'][:]
+			self._step_keys = frozenset(f[self._group].keys())
+
+		self._cache['R'], self._cache['THETA'] = _grid_to_spherical(self._cache['X'], self._cache['Y'])
+
+	def __getitem__(self, key):
+		if key in self._cache:
+			return self._cache[key]
+		if key not in self._step_keys:
+			raise KeyError(key)
+		with h5py.File(self.h5file, 'r') as f:
+			data = f[self._group][key][:]
+		self._cache[key] = data
+		return data
+
+	def __contains__(self, key):
+		# Checked against cached keys and the known dataset names (cheap,
+		# no file I/O) rather than the default Mapping.__contains__, which
+		# would trigger a full read just to answer a membership test.
+		return key in self._cache or key in self._step_keys
+
+	def __iter__(self):
+		return iter(set(self._cache) | self._step_keys)
+
+	def __len__(self):
+		return len(set(self._cache) | self._step_keys)
+
+	def clear_cache(self):
+		"""
+		Drop cached Step datasets to free memory, keeping the grid
+		coordinates ('X', 'Y', 'R', 'THETA') since they are cheap and used
+		throughout the remix class. Subsequent access to a cleared key
+		transparently re-reads it from disk.
+		"""
+		for key in list(self._cache.keys()):
+			if key not in ('X', 'Y', 'R', 'THETA'):
+				del self._cache[key]
+
+
 class remix:
 	r"""
 	A class for handling and manipulating ion data in the REMIX format.
@@ -32,7 +104,11 @@ class remix:
 		step (int): The step number of the data to be loaded.
 
 	Attributes:
-		ion (dict): A dictionary containing the ion data and coordinates.
+		ion (LazyIonData): A lazily-loading, dict-like mapping of ion data and
+			grid coordinates. Grid coordinates ('X', 'Y', 'R', 'THETA') are read
+			at construction time; every other Step dataset (e.g. 'Pedersen
+			conductance NORTH') is read from disk only the first time it is
+			accessed, then cached in memory.
 		Initialized (bool): Indicates whether the object has been initialized.
 
 	Methods:
@@ -88,12 +164,16 @@ class remix:
 			step (int): The step number.
 
 		Attributes:
-			ion (object): The ion object to store data and coordinates.
+			ion (LazyIonData): The lazily-loading ion object to store data and coordinates.
 			Initialized (bool): Flag indicating if the object has been initialized.
 			variables (dict): Dictionary defining the data limits for different variables.
 		"""
-		# create the ion object to store data and coordinates
-		self.ion = self.get_data(h5file, step, sliced='all')
+		# Create the ion object to store data and coordinates. Step datasets
+		# (e.g. 'Pedersen conductance NORTH') are read from h5file lazily, on
+		# first access, instead of eagerly loading every variable up front.
+		# Note: which keys get accessed (and therefore read) is controlled by
+		# the 'sliced' argument passed to init_vars, not by this 'sliced' arg.
+		self.ion = LazyIonData(h5file, step)
 		self.Initialized = False
 
 		# define default data limits for plotting
@@ -297,17 +377,7 @@ class remix:
 			r (ndarray): Array of radial distances.
 			theta (ndarray): Array of azimuthal angles in radians.
 		"""
-		# note, because of how the grid is set up in the h5 file,
-		# the code below produces the first theta that's just shy of 2pi.
-		# this is because the original grid is staggered at half-cells from data.
-		# empirically, this is OK for pcolormesh plots under remix.plot.
-		# but I still fix it manually.
-		theta = np.arctan2(y, x)
-		theta[theta < 0] = theta[theta < 0] + 2 * np.pi
-		theta[:, 0] -= 2 * np.pi  # fixing the first theta point to just below 0
-		r = np.sqrt(x ** 2 + y ** 2)
-
-		return r, theta
+		return _grid_to_spherical(x, y)
 	
 
 	def distance(self, p0, p1):

@@ -1,0 +1,235 @@
+"""
+Shared helpers for the ionosphere "component" readers (kaipy.remix.dk,
+kaipy.remix.volt) that read the newer, split-apart Voltron output files.
+
+Unlike the legacy combined REMIX file (kaipy.remix.remix), where the northern
+and southern hemispheres were stored as two separate, pre-split 2D arrays
+(with the southern arrays being mirrored copies of a northern-style grid),
+the newer DK/Volt output files store a single global grid/field spanning
+both hemispheres, stacked along whichever grid axis follows colatitude
+(theta). These helpers split that global grid into a single hemisphere,
+using the same "pole first, ascending toward the equator" convention that
+kaipy.remix.remix.LazyIonData/remix already use, so that plotting code
+written against one hemisphere's worth of data can be shared between the
+old and new readers.
+"""
+
+import numpy as np
+import matplotlib.pyplot as plt
+
+
+def _grid_to_spherical(x, y):
+	"""
+	Convert Cartesian ionosphere grid coordinates (x, y) to spherical
+	coordinates (r, theta).
+
+	This is shared by kaipy.remix.remix (get_spherical/LazyIonData) and the
+	newer kaipy.remix.dk/kaipy.remix.volt readers so that all code paths
+	compute R/THETA identically.
+
+	Parameters:
+		x (ndarray): Array of x-coordinates.
+		y (ndarray): Array of y-coordinates.
+
+	Returns:
+		r (ndarray): Array of radial distances.
+		theta (ndarray): Array of azimuthal angles in radians.
+	"""
+	# note, because of how the grid is set up in the h5 file,
+	# the code below produces the first theta that's just shy of 2pi.
+	# this is because the original grid is staggered at half-cells from data.
+	# empirically, this is OK for pcolormesh plots under remix.plot.
+	# but I still fix it manually.
+	theta = np.arctan2(y, x)
+	theta[theta < 0] = theta[theta < 0] + 2 * np.pi
+	theta[:, 0] -= 2 * np.pi  # fixing the first theta point to just below 0
+	r = np.sqrt(x ** 2 + y ** 2)
+
+	return r, theta
+
+
+def split_hemisphere(arr, hemisphere, theta_axis):
+	"""
+	Slice a global (both-hemisphere) grid/field array down to one hemisphere.
+
+	The array is assumed to span colatitude (theta) from 0 (north pole) to
+	pi (south pole) along `theta_axis`, split evenly at the midpoint of that
+	axis (the two halves need not meet at an exactly shared point; each
+	hemisphere owns its own near-equator boundary element, same as the
+	legacy per-hemisphere REMIX files). The northern half is returned as-is
+	(already ascending pole -> equator along `theta_axis`). The southern
+	half is reversed along `theta_axis` so that it is also ordered pole
+	(index 0) -> equator (index -1), matching the northern convention.
+
+	Args:
+		arr (ndarray): Global grid or field array.
+		hemisphere (str): 'NORTH' or 'SOUTH' (case-insensitive).
+		theta_axis (int): Axis of `arr` along which colatitude varies.
+
+	Returns:
+		ndarray: The requested hemisphere's slice of `arr`, ordered pole
+			(index 0 along `theta_axis`) to equator (index -1).
+	"""
+	h = hemisphere.upper()
+	n = arr.shape[theta_axis]
+	half = n // 2
+
+	north_idx = [slice(None)] * arr.ndim
+	north_idx[theta_axis] = slice(0, half)
+
+	south_idx = [slice(None)] * arr.ndim
+	south_idx[theta_axis] = slice(half, n)
+
+	if h == 'NORTH':
+		return arr[tuple(north_idx)]
+	elif h == 'SOUTH':
+		return np.flip(arr[tuple(south_idx)], axis=theta_axis)
+	else:
+		raise ValueError("hemisphere must be 'NORTH' or 'SOUTH', got %r" % hemisphere)
+
+
+def close_phi_loop(arr, axis):
+	"""
+	Append a copy of the first slice along `axis` to the end of `arr`.
+
+	Some global grids (e.g. the DK output's azimuthal/phi axis) do not
+	repeat their first grid point at the end to explicitly close the
+	periodic loop. This appends that duplicate point so that pcolormesh
+	(and contouring) don't leave a visible gap at the phi=0/phi=2*pi seam.
+
+	Args:
+		arr (ndarray): Array with a periodic axis that is not yet closed.
+		axis (int): The periodic axis to close.
+
+	Returns:
+		ndarray: `arr` with the first slice along `axis` appended at the end.
+	"""
+	first = np.take(arr, [0], axis=axis)
+	return np.concatenate([arr, first], axis=axis)
+
+
+def contour_levels(vmin, vmax, step):
+	"""
+	Generate contour levels spaced by a fixed `step`, guaranteed to be
+	symmetric about, and include, zero.
+
+	This is used instead of a fixed contour *count* (e.g. np.linspace(vmin,
+	vmax, ncontours)) because a fixed count divides the range into evenly
+	spaced but arbitrary (non-round) levels that are not guaranteed to
+	include zero, whereas a fixed step size produces round, evenly spaced
+	levels (e.g. every 5 or 10 kV) that always include a zero contour.
+
+	Args:
+		vmin (float): Lower bound to cover (only its magnitude matters).
+		vmax (float): Upper bound to cover (only its magnitude matters).
+		step (float): Spacing between contour levels.
+
+	Returns:
+		ndarray: Contour levels from -N*step to N*step (inclusive), where
+			N*step is the smallest multiple of `step` that covers
+			max(abs(vmin), abs(vmax)).
+	"""
+	amax = max(abs(vmin), abs(vmax))
+	n = int(np.ceil(amax / step - 1e-9))
+	hi = n * step
+	return np.arange(-hi, hi + step / 2., step)
+
+
+def plot_polar_field(ax, r, theta, data, vmin, vmax, cmap, cblabel,
+					  contour_step=10., doCB=True, doCBVert=True, format_str='%.1f',
+					  potential=None, tOff=np.pi / 2., norm=None,
+					  cbtick_abs=False, mono_diffuse_max=None, min_lat=45.):
+	"""
+	Draw one hemisphere's worth of a collocated (r, theta, data) field on a
+	polar Axes, with the same visual conventions (grid circles, hour labels,
+	colorbar, min/max annotation) as kaipy.remix.remix.remix.plot.
+
+	Unlike kaipy.remix.remix.remix.plot, `r`, `theta` and `data` here are
+	all assumed to be collocated (identical shape), since the DK/Volt output
+	stores field values at the same grid points as the coordinate arrays,
+	rather than at cell centers of a separate, larger corner grid.
+
+	Args:
+		ax (matplotlib.axes.Axes): Polar Axes to draw into.
+		r (ndarray): Radial coordinate (sin of colatitude), pole (0) first.
+		theta (ndarray): Azimuthal angle in radians, same shape as `r`.
+		data (ndarray): Field values, same shape as `r`.
+		vmin (float): Lower color/contour limit (ignored if `norm` is given).
+		vmax (float): Upper color/contour limit (ignored if `norm` is given).
+		cmap: Matplotlib colormap (or None for default).
+		cblabel (str): Colorbar label.
+		contour_step (float): Spacing (in the same units as `potential`,
+			e.g. kV) between overplotted potential contours, if any. Levels
+			are generated by `contour_levels` so they are always round,
+			symmetric about zero, and include a zero contour.
+		doCB (bool): Whether to draw a colorbar.
+		doCBVert (bool): Whether the colorbar is vertical (else horizontal).
+		format_str (str): Number format string for min/max annotation.
+		potential (ndarray or None): If given, contours of this array
+			(assumed collocated with `r`/`theta`) are overplotted, e.g. to
+			show the potential pattern on top of a current density plot.
+		tOff (float): Azimuthal rotation offset (kept at pi/2, same as
+			kaipy.remix.remix, so noon is at the top of the plot).
+		norm (matplotlib.colors.Normalize or None): If given, used instead of
+			`vmin`/`vmax` to scale `data` onto `cmap` (e.g. the asymmetric
+			linear/log norm used for the mono/diffuse split colorbar).
+		cbtick_abs (bool): If True, colorbar tick labels show the absolute
+			value of each tick (formatted with `format_str`), for use with
+			the mono/diffuse split, where `data` is sign-flipped on the
+			diffuse half purely to separate the two populations by color.
+		mono_diffuse_max (tuple or None): If given, a (mono_max, diff_max)
+			pair to annotate instead of the usual min/max text, for the
+			mono/diffuse split.
+		min_lat (float): Lowest latitude (in degrees) to show; the plotted
+			view (grid circles, hour labels, and axis radial limit) is
+			cropped to this latitude, though `data` itself is not sliced
+			(it is still fully computed/passed in for the whole hemisphere).
+
+	Returns:
+		matplotlib.axes.Axes: The same `ax` that was passed in.
+	"""
+	if norm is not None:
+		p = ax.pcolormesh(theta + tOff, r, data, cmap=cmap, norm=norm, shading='auto')
+	else:
+		p = ax.pcolormesh(theta + tOff, r, data, cmap=cmap, vmin=vmin, vmax=vmax, shading='auto')
+
+	if potential is not None:
+		levels = contour_levels(vmin, vmax, contour_step)
+		ax.contour(theta + tOff, r, potential, levels=levels, colors='black', linewidths=0.5)
+
+	if doCB:
+		orientation = 'vertical' if doCBVert else 'horizontal'
+		cb = ax.get_figure().colorbar(p, ax=ax, pad=0.1, shrink=0.85, orientation=orientation)
+		cb.set_label(cblabel)
+		if cbtick_abs:
+			cticks = cb.get_ticks()
+			cb.set_ticks(cticks)
+			cb.set_ticklabels([format_str % abs(tick) for tick in cticks])
+
+	# Radial limit of the plotted view (crops down to min_lat without
+	# slicing the underlying data).
+	r_limit = np.cos(np.radians(min_lat))
+
+	if mono_diffuse_max is not None:
+		mono_max, diff_max = mono_diffuse_max
+		ax.text(75. * np.pi / 180., 1.1 * r_limit, ('Mono max: ' + format_str) % mono_max)
+		ax.text(-77. * np.pi / 180., 1.1 * r_limit, ('Diff max: ' + format_str) % diff_max)
+	else:
+		ax.text(-75. * np.pi / 180., 1.2 * r_limit, ('min: ' + format_str + '\nmax: ' + format_str) %
+				(data.min(), data.max()))
+
+	# Grid circles every 10 degrees of latitude, from 80 degrees latitude
+	# (10 degrees colatitude) down to min_lat.
+	circle_list = list(range(10, int(90. - min_lat) + 1, 10))
+	lbls = [str(elem) + u'\xb0' for elem in circle_list]
+	hour_labels = ['06', '12', '18', '00']
+	circles = np.sin(np.array(circle_list) * np.pi / 180.)
+
+	plt.sca(ax)
+	plt.thetagrids((0., 90., 180., 270.), hour_labels)
+	plt.rgrids(circles, lbls, fontsize=8, color='black')
+
+	ax.grid(True, linewidth=1.0)
+	ax.axis([0, 2 * np.pi, 0, r_limit])
+
+	return ax
