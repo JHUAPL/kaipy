@@ -5,7 +5,7 @@ import re
 # Third-party modules
 import numpy
 from cdasws import CdasWs
-from pytplot import get_data
+from pyspedas import get_data
 try:
     # Try the newer import path first (for recent pyspedas versions)
     from pyspedas.projects import kyoto
