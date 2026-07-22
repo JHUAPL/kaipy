@@ -18,6 +18,23 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 
+def _center_to_edge_grid(arr):
+	"""Estimate cell-corner grid (M+1,N+1) from center grid (M,N)."""
+	arr_pad = np.pad(arr, ((1, 1), (1, 1)), mode='edge')
+	return 0.25 * (
+		arr_pad[:-1, :-1] + arr_pad[1:, :-1] +
+		arr_pad[:-1, 1:] + arr_pad[1:, 1:]
+	)
+
+
+def polar_mesh_edges(r, theta, tOff=np.pi / 2.):
+	"""Build explicit polar pcolormesh edge grids from center grids."""
+	theta_u = np.unwrap(np.unwrap(theta + tOff, axis=0), axis=1)
+	theta_e = _center_to_edge_grid(theta_u)
+	r_e = np.clip(_center_to_edge_grid(r), 0.0, None)
+	return r_e, theta_e
+
+
 def _grid_to_spherical(x, y):
 	"""
 	Convert Cartesian ionosphere grid coordinates (x, y) to spherical
@@ -138,7 +155,8 @@ def contour_levels(vmin, vmax, step):
 def plot_polar_field(ax, r, theta, data, vmin, vmax, cmap, cblabel,
 					  contour_step=10., doCB=True, doCBVert=True, format_str='%.1f',
 					  potential=None, tOff=np.pi / 2., norm=None,
-					  cbtick_abs=False, mono_diffuse_max=None, min_lat=45.):
+					  cbtick_abs=False, mono_diffuse_max=None, min_lat=45.,
+					  r_edge=None, theta_edge=None):
 	"""
 	Draw one hemisphere's worth of a collocated (r, theta, data) field on a
 	polar Axes, with the same visual conventions (grid circles, hour labels,
@@ -188,10 +206,17 @@ def plot_polar_field(ax, r, theta, data, vmin, vmax, cmap, cblabel,
 	Returns:
 		matplotlib.axes.Axes: The same `ax` that was passed in.
 	"""
-	if norm is not None:
-		p = ax.pcolormesh(theta + tOff, r, data, cmap=cmap, norm=norm, shading='auto')
+	# Build explicit cell edges to avoid matplotlib inferring edges from
+	# center coordinates that can be non-monotonic near periodic seams.
+	if r_edge is None or theta_edge is None:
+		r_e, theta_e = polar_mesh_edges(r, theta, tOff=tOff)
 	else:
-		p = ax.pcolormesh(theta + tOff, r, data, cmap=cmap, vmin=vmin, vmax=vmax, shading='auto')
+		r_e, theta_e = r_edge, theta_edge
+
+	if norm is not None:
+		p = ax.pcolormesh(theta_e, r_e, data, cmap=cmap, norm=norm, shading='flat')
+	else:
+		p = ax.pcolormesh(theta_e, r_e, data, cmap=cmap, vmin=vmin, vmax=vmax, shading='flat')
 
 	if potential is not None:
 		levels = contour_levels(vmin, vmax, contour_step)

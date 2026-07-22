@@ -38,6 +38,7 @@ voltpic.py -id $RUNID --vid -ncpus 36
 import argparse
 import sys
 import os
+import re
 
 # Import supplemental modules.
 from astropy.time import Time
@@ -66,7 +67,7 @@ import kaipy.kdefs as kd
 # Program description.
 description = """Creates simple multi-panel ionosphere figure for a split-apart Voltron run.
 Top Row - FAC (with potential contours overplotted, from Volt), Pedersen and Hall Conductances (from DK)
-Bottom Row - Joule heating rate, particle energy and energy flux (from DK)
+Bottom Row - Joule heating rate (from DK), particle energy and energy flux (from DK)
 """
 
 # Default identifier for results to read.
@@ -77,6 +78,17 @@ default_step = -1
 
 # Color to use for magnetic footprint positions.
 FOOTPRINT_COLOR = 'red'
+
+
+def list_step_ids_from_h5(h5file):
+    """Return sorted integer Step IDs present as groups named 'Step#<id>'."""
+    step_ids = []
+    with h5.File(h5file, 'r') as f:
+        for key in f.keys():
+            m = re.fullmatch(r'Step#(\d+)', key)
+            if m:
+                step_ids.append(int(m.group(1)))
+    return sorted(step_ids)
 
 
 def create_command_line_parser():
@@ -192,6 +204,10 @@ def makePlot(i, voltFile, dkFile, nStp, args, varDict):
     # Read the data into the volt (potential/FAC) and dk (conductance/precip) objects.
     voltIon = volt.volt(voltFile, nStp)
     dkIon = dk.dk(dkFile, nStp)
+    # Load global Step data once; hemisphere slicing is done later, right
+    # before plotting each panel set.
+    voltIon.init_vars()
+    dkIon.init_vars(mode='voltpic', need_mndf=do_mndf)
     if debug:
         print("voltIon = %s" % voltIon)
         print("dkIon = %s" % dkIon)
@@ -220,9 +236,9 @@ def makePlot(i, voltFile, dkFile, nStp, args, varDict):
             fontsize=12, multialignment='center', horizontalalignment='center'
         )
 
-        # Initialize the volt/dk objects for the current hemisphere.
-        voltIon.init_vars(h)
-        dkIon.init_vars(h)
+        # Slice the preloaded global datasets for this hemisphere.
+        voltIon.set_hemisphere(h)
+        dkIon.set_hemisphere(h)
 
         # Create the plot layout for the current hemisphere.
         gs = gridspec.GridSpec(
@@ -293,14 +309,10 @@ def makePlot(i, voltFile, dkFile, nStp, args, varDict):
 
         # Save to file
         kv.savePic(outPath)
-        os.fsync(os.open(outPath, os.O_WRONLY))  # Ensure data is flushed to disk
 
-        # Release this hemisphere's lazily-loaded Step datasets now that its
-        # plots are saved, so they don't stay resident in memory while the
-        # other hemisphere is read and plotted. Grid coordinates ('X','Y')
-        # are kept since init_vars needs them again for the next hemisphere.
-        voltIon.ion.clear_cache()
-        dkIon.ion.clear_cache()
+    # Release cached Step datasets after both hemispheres are done.
+    voltIon.ion.clear_cache()
+    dkIon.ion.clear_cache()
 
     plt.close(fig)
     return 1
@@ -350,17 +362,40 @@ def main():
         if debug:
             print("spacecraft = %s" % spacecraft)
 
-    # Enumerate the steps in the results files. Volt and DK are expected to
-    # share the same set of steps, since they come from the same coupled run
-    # (in practice, restarts can leave a file's step cache with a duplicate
-    # or missing entry, so only the steps common to both files are used).
-    _, sIdsVolt = kaiH5.cntSteps(voltFile)
-    _, sIdsDK = kaiH5.cntSteps(dkFile)
-    sIds = sorted(set(sIdsVolt) & set(sIdsDK))
+    # Enumerate real Step groups in each file and use only the overlap
+    # interval: [max(start step), min(end step)]. Within that interval,
+    # keep only steps that exist in both files.
+    sIdsVolt = list_step_ids_from_h5(voltFile)
+    sIdsDK = list_step_ids_from_h5(dkFile)
+    if not sIdsVolt:
+        raise TypeError(f"No Step# groups found in {voltFile}!")
+    if not sIdsDK:
+        raise TypeError(f"No Step# groups found in {dkFile}!")
+
+    overlap_start = max(sIdsVolt[0], sIdsDK[0])
+    overlap_end = min(sIdsVolt[-1], sIdsDK[-1])
+    if overlap_start > overlap_end:
+        raise TypeError(
+            "No overlapping step interval between %s and %s "
+            "(volt range: %d-%d, dk range: %d-%d)!" % (
+                voltFile, dkFile, sIdsVolt[0], sIdsVolt[-1], sIdsDK[0], sIdsDK[-1]
+            )
+        )
+
+    overlap_range = set(range(overlap_start, overlap_end + 1))
+    sIds = sorted((set(sIdsVolt) & set(sIdsDK)) & overlap_range)
+    if not sIds:
+        raise TypeError(
+            "No common steps found in overlap interval %d-%d between %s and %s!" % (
+                overlap_start, overlap_end, voltFile, dkFile
+            )
+        )
     if set(sIdsVolt) != set(sIdsDK):
         print(
-            "Warning: step IDs in %s and %s do not fully match; only the "
-            "%d steps common to both files will be used." % (voltFile, dkFile, len(sIds))
+            "Warning: step IDs in %s and %s do not fully match; using %d common steps "
+            "within overlap interval [%d, %d]." % (
+                voltFile, dkFile, len(sIds), overlap_start, overlap_end
+            )
         )
     nsteps = len(sIds)
     if debug:
@@ -369,7 +404,10 @@ def main():
 
     # Check that the requested step exists.
     if nStp >= 0 and nStp not in sIds:  # ANY nStp<0 gets last step.
-        raise TypeError(f"Step #{nStp} not found in {voltFile}!")
+        raise TypeError(
+            f"Step #{nStp} not available in common overlap range [{sIds[0]}, {sIds[-1]}] "
+            f"between {voltFile} and {dkFile}!"
+        )
 
     # Get the times from the result file.
     if do_print:
@@ -431,7 +469,7 @@ def main():
             print('Doing multithreading on', ncpus, 'threads')
             with Pool(processes=ncpus) as pool:
                 try:
-                    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag), total=len(ag)):
+                    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag, chunksize=1), total=len(ag)):
                         f  # No need for f.result(), just iterate to trigger exceptions
                 except Exception as e:
                     print(f"Error in worker process: {e}")

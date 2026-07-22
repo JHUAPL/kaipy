@@ -77,6 +77,20 @@ class LazyDKData(collections.abc.Mapping):
 		self._cache[key] = data
 		return data
 
+	def preload(self, keys):
+		"""
+		Load multiple Step datasets in a single HDF5 open/close cycle.
+
+		Only missing keys that exist in this Step are read and cached.
+		"""
+		missing = [k for k in keys if k not in self._cache and k in self._step_keys]
+		if not missing:
+			return
+		with h5py.File(self.h5file, 'r') as f:
+			step_group = f[self._group]
+			for key in missing:
+				self._cache[key] = step_group[key][:]
+
 	def __contains__(self, key):
 		return key in self._cache or key in self._step_keys
 
@@ -136,6 +150,14 @@ class dk(collections.abc.Mapping):
 		self.ion = LazyDKData(h5file, step)
 		self.Initialized = False
 		self.grid = {}
+		self._global_grid = {}
+		self._global_variables = {}
+		self._active_hemisphere = None
+		self._hemi_cache = {}
+		# Cache only periodic-loop-closed grid coordinates ('X', 'Y'), which
+		# are reused for both hemispheres. Do not cache closed data fields,
+		# to avoid retaining many large arrays per worker at high ncpus.
+		self._closed_cache = {}
 
 		self.variables = {
 			'potential': {'min': -100, 'max': 100},
@@ -152,10 +174,16 @@ class dk(collections.abc.Mapping):
 	def __getitem__(self, key):
 		if not self.Initialized:
 			raise RuntimeError(
-				"Call init_vars(hemisphere) before accessing data by key."
+				"Call init_vars() first, then set_hemisphere(hemisphere) before accessing hemisphere data by key."
+			)
+		if self._active_hemisphere is None:
+			raise RuntimeError(
+				"No active hemisphere selected. Call set_hemisphere('NORTH'|'SOUTH') first."
 			)
 		if key in ('X', 'Y', 'R', 'THETA'):
 			return self.grid[key]
+		if key in self.variables and 'data' not in self.variables[key]:
+			self._ensure_var_loaded_for_active(key)
 		if key == 'joule' and 'data' not in self.variables['joule']:
 			self.variables['joule']['data'] = self.joule() * 1.e3  # W/m^2 -> mW/m^2
 		if key in self.variables and 'data' in self.variables[key]:
@@ -163,7 +191,7 @@ class dk(collections.abc.Mapping):
 		raise KeyError(key)
 
 	def __iter__(self):
-		if not self.Initialized:
+		if not self.Initialized or self._active_hemisphere is None:
 			return iter(())
 		keys = ['X', 'Y', 'R', 'THETA'] + [k for k, v in self.variables.items() if 'data' in v]
 		if 'joule' not in keys:
@@ -173,9 +201,77 @@ class dk(collections.abc.Mapping):
 	def __len__(self):
 		return sum(1 for _ in self)
 
+	def _closed_periodic(self, key):
+		"""Return periodic-loop-closed data; cache only grid coordinate arrays."""
+		if key in ('X', 'Y'):
+			if key not in self._closed_cache:
+				self._closed_cache[key] = close_phi_loop(self.ion[key], axis=PHI_AXIS)
+			return self._closed_cache[key]
+		return close_phi_loop(self.ion[key], axis=PHI_AXIS)
+
+	def _source_key_for_var(self, varname):
+		mapping = {
+			'potential': 'Potential',
+			'current': 'Field-aligned current',
+			'sigmap': 'Pedersen conductance',
+			'sigmah': 'Hall conductance',
+			'energy': 'Average energy',
+			'flux': 'Number flux',
+			'amtype': 'Auroral type',
+		}
+		return mapping.get(varname)
+
+	def _ensure_global_var(self, varname):
+		"""Ensure a processed global variable exists in self._global_variables."""
+		if varname in self._global_variables:
+			return
+
+		if varname == 'eflux':
+			self._ensure_global_var('energy')
+			self._ensure_global_var('flux')
+			self._global_variables['eflux'] = (
+				self._global_variables['energy'] * self._global_variables['flux'] * 1.6e-9
+			)
+			return
+
+		source_key = self._source_key_for_var(varname)
+		if source_key is None:
+			raise KeyError(varname)
+		if source_key not in self.ion:
+			raise KeyError(
+				"DK dataset '%s' is not available in Step#%d" % (source_key, self.ion.step)
+			)
+
+		self._global_variables[varname] = self._closed_periodic(source_key)
+
+	def _ensure_var_loaded_for_active(self, varname):
+		"""Ensure variable data exists for the currently active hemisphere."""
+		if self._active_hemisphere is None:
+			raise RuntimeError(
+				"No active hemisphere selected. Call set_hemisphere('NORTH'|'SOUTH') first."
+			)
+
+		if varname == 'joule':
+			self._ensure_var_loaded_for_active('potential')
+			self._ensure_var_loaded_for_active('sigmap')
+			self.variables['joule']['data'] = self.joule() * 1.e3
+			return
+
+		self._ensure_global_var(varname)
+		h = self._active_hemisphere
+		if h not in self._hemi_cache:
+			self.set_hemisphere(h)
+
+		entry = self._hemi_cache[h]
+		if varname not in entry['vars']:
+			entry['vars'][varname] = split_hemisphere(self._global_variables[varname], h, THETA_AXIS)
+
+		if varname in self.variables:
+			self.variables[varname]['data'] = entry['vars'][varname]
+
 	def _hemisphere_field(self, key, hemisphere):
 		"""Close the phi loop and slice a single Step field down to one hemisphere."""
-		data = close_phi_loop(self.ion[key], axis=PHI_AXIS)
+		data = self._closed_periodic(key)
 		return split_hemisphere(data, hemisphere, THETA_AXIS)
 
 	def get_spherical(self, x, y):
@@ -192,38 +288,122 @@ class dk(collections.abc.Mapping):
 		"""
 		return _grid_to_spherical(x, y)
 
-	def init_vars(self, hemisphere):
+	def init_vars(self, hemisphere=None, mode='full', need_mndf=False):
 		"""
-		Initialize the variables based on the given hemisphere.
+		Initialize global data once for this Step, and optionally select a
+		hemisphere for immediate compatibility with legacy call patterns.
 
 		Args:
-			hemisphere (str): The hemisphere ('north' or 'south').
+			hemisphere (str, optional): If provided, immediately calls
+				set_hemisphere(hemisphere).
+			mode (str, optional): 'full' loads all DK fields used by the dk
+				class. 'voltpic' loads only precipitation fields needed by
+				voltpic (energy, flux, and optional auroral type).
+			need_mndf (bool, optional): If True and mode='voltpic', include
+				'Auroral type' for mono/diffuse plotting.
 
 		Returns:
 			None
 		"""
-		h = hemisphere.upper()
+		if mode not in ('full', 'voltpic'):
+			raise ValueError("mode must be 'full' or 'voltpic'")
 
-		x = close_phi_loop(self.ion['X'], axis=PHI_AXIS)
-		y = close_phi_loop(self.ion['Y'], axis=PHI_AXIS)
-		x = split_hemisphere(x, h, THETA_AXIS)
-		y = split_hemisphere(y, h, THETA_AXIS)
+		if mode == 'full':
+			preload_keys = [
+				'Potential',
+				'Field-aligned current',
+				'Pedersen conductance',
+				'Hall conductance',
+				'Average energy',
+				'Number flux',
+				'Auroral type',
+			]
+		else:
+			preload_keys = [
+				'Potential',
+				'Pedersen conductance',
+				'Hall conductance',
+				'Average energy',
+				'Number flux',
+			]
+			if need_mndf:
+				preload_keys.append('Auroral type')
+
+		# Preload required Step keys in one I/O transaction.
+		self.ion.preload(preload_keys)
+
+		x = self._closed_periodic('X')
+		y = self._closed_periodic('Y')
 		r, theta = self.get_spherical(x, y)
-		self.grid = {'X': x, 'Y': y, 'R': r, 'THETA': theta}
+		self._global_grid = {'X': x, 'Y': y, 'R': r, 'THETA': theta}
 
-		self.variables['potential']['data'] = self._hemisphere_field('Potential', h)
-		self.variables['current']['data'] = self._hemisphere_field('Field-aligned current', h)
-		self.variables['sigmap']['data'] = self._hemisphere_field('Pedersen conductance', h)
-		self.variables['sigmah']['data'] = self._hemisphere_field('Hall conductance', h)
-		self.variables['energy']['data'] = self._hemisphere_field('Average energy', h)
-		self.variables['flux']['data'] = self._hemisphere_field('Number flux', h)
-		# convert energy flux to erg/cm2/s to conform to Newell++, doi:10.1029/2009JA014326, 2009
-		self.variables['eflux']['data'] = (
-			self.variables['energy']['data'] * self.variables['flux']['data'] * 1.6e-9
+		self._global_variables = {
+			'energy': self._closed_periodic('Average energy'),
+			'flux': self._closed_periodic('Number flux'),
+		}
+		if mode == 'full':
+			self._global_variables.update({
+				'potential': self._closed_periodic('Potential'),
+				'current': self._closed_periodic('Field-aligned current'),
+				'sigmap': self._closed_periodic('Pedersen conductance'),
+				'sigmah': self._closed_periodic('Hall conductance'),
+				'amtype': self._closed_periodic('Auroral type'),
+			})
+		else:
+			self._global_variables.update({
+				'potential': self._closed_periodic('Potential'),
+				'sigmap': self._closed_periodic('Pedersen conductance'),
+				'sigmah': self._closed_periodic('Hall conductance'),
+			})
+		if mode == 'voltpic' and need_mndf:
+			self._global_variables['amtype'] = self._closed_periodic('Auroral type')
+		self._global_variables['eflux'] = (
+			self._global_variables['energy'] * self._global_variables['flux'] * 1.6e-9
 		)
-		self.variables['amtype']['data'] = self._hemisphere_field('Auroral type', h)
 
 		self.Initialized = True
+		self._active_hemisphere = None
+		self._hemi_cache.clear()
+		self.grid = {}
+		for var in self.variables.values():
+			var.pop('data', None)
+
+		if hemisphere is not None:
+			self.set_hemisphere(hemisphere)
+
+	def set_hemisphere(self, hemisphere):
+		"""Select a hemisphere view by slicing already-loaded global arrays."""
+		if not self.Initialized:
+			raise RuntimeError(
+				"Call init_vars() before selecting a hemisphere."
+			)
+		h = hemisphere.upper()
+		if h not in ('NORTH', 'SOUTH'):
+			raise ValueError("hemisphere must be 'NORTH' or 'SOUTH'")
+
+		if h not in self._hemi_cache:
+			hemi_grid = {
+				'X': split_hemisphere(self._global_grid['X'], h, THETA_AXIS),
+				'Y': split_hemisphere(self._global_grid['Y'], h, THETA_AXIS),
+				'R': split_hemisphere(self._global_grid['R'], h, THETA_AXIS),
+				'THETA': split_hemisphere(self._global_grid['THETA'], h, THETA_AXIS),
+			}
+			hemi_vars = {
+				k: split_hemisphere(v, h, THETA_AXIS)
+				for k, v in self._global_variables.items()
+			}
+			# Keep only the active hemisphere cache to limit per-worker memory.
+			self._hemi_cache = {h: {'grid': hemi_grid, 'vars': hemi_vars}}
+
+		entry = self._hemi_cache[h]
+		self.grid = entry['grid']
+		for key in self.variables:
+			self.variables[key].pop('data', None)
+		for key in entry['vars']:
+			if key in self.variables:
+				self.variables[key]['data'] = entry['vars'][key]
+		self.variables['joule'].pop('data', None)
+		self._active_hemisphere = h
 
 	def efield(self, ri=Ri * 1e3):
 		"""
@@ -252,6 +432,8 @@ class dk(collections.abc.Mapping):
 				"Variables should be initialized for the specific hemisphere (call init_vars) prior to efield calculation."
 			)
 
+		if 'data' not in self.variables['potential']:
+			self._ensure_var_loaded_for_active('potential')
 		Psi = self.variables['potential']['data']
 		r = self.grid['R']
 		theta_colat = np.arcsin(np.clip(r, -1., 1.))
@@ -274,10 +456,12 @@ class dk(collections.abc.Mapping):
 			ndarray: The power density in W/m^2.
 		"""
 		etheta, ephi = self.efield()
+		if 'data' not in self.variables['sigmap']:
+			self._ensure_var_loaded_for_active('sigmap')
 		SigmaP = self.variables['sigmap']['data']
 		return SigmaP * (etheta ** 2 + ephi ** 2)
 
-	def plot(self, varname, contour_step=10., min_lat=45., gs=None, doCB=True, doCBVert=True, doMNDF=False):
+	def plot(self, varname, contour_step=10., min_lat=45., gs=None, doCB=True, doCBVert=True, doMNDF=False, hemisphere=None):
 		"""
 		Plot the specified DK variable on a polar grid for the currently
 		initialized hemisphere.
@@ -314,9 +498,12 @@ class dk(collections.abc.Mapping):
 		import matplotlib.pyplot as plt
 		import cmasher as cmr
 
-		if not self.Initialized:
+		if hemisphere is not None:
+			self.set_hemisphere(hemisphere)
+
+		if not self.Initialized or self._active_hemisphere is None:
 			raise RuntimeError(
-				"Variables should be initialized for the specific hemisphere (call init_vars) prior to plotting."
+				"Call init_vars() and select hemisphere with set_hemisphere() (or pass hemisphere=...) prior to plotting."
 			)
 
 		cblabels = {
@@ -346,7 +533,9 @@ class dk(collections.abc.Mapping):
 		mndf_amax = {'energy': 20, 'flux': 1.e9, 'eflux': 10}
 
 		if varname == 'joule':
-			self.variables['joule']['data'] = self.joule() * 1.e3  # W/m^2 -> mW/m^2
+			self._ensure_var_loaded_for_active('joule')
+		elif varname in self.variables and 'data' not in self.variables[varname]:
+			self._ensure_var_loaded_for_active(varname)
 
 		r = self.grid['R']
 		theta = self.grid['THETA']
@@ -358,19 +547,26 @@ class dk(collections.abc.Mapping):
 		cbtick_abs = False
 
 		if doMNDF and varname in mndf_amax:
+			if 'amtype' not in self.variables or 'data' not in self.variables['amtype']:
+				self._ensure_var_loaded_for_active('amtype')
 			# idiff marks the diffuse population (amtype<=2); the mono
 			# population (amtype>2) is left untouched, while the diffuse
 			# population is sign-flipped purely so the two-toned colormap
 			# (cmr.seaweed) can render them with visually distinct colors.
 			idiff = self.variables['amtype']['data'] <= 2
-			data = self.variables[varname]['data'].copy()
+			raw_data = self.variables[varname]['data']
+			data = np.array(raw_data, copy=True)
 			data[idiff] = -np.abs(data[idiff])
 
-			mono = data.copy()
-			mono[idiff] = 0.
-			diffuse = data.copy()
-			diffuse[~idiff] = 0.
-			mono_diffuse_max = (mono.max(), -diffuse.min())
+			if np.any(~idiff):
+				mono_max = raw_data[~idiff].max()
+			else:
+				mono_max = 0.0
+			if np.any(idiff):
+				diff_max = raw_data[idiff].max()
+			else:
+				diff_max = 0.0
+			mono_diffuse_max = (mono_max, diff_max)
 
 			amax = mndf_amax[varname]
 			norm = kv.genNorm(amax, doSymLog=False, linP=0.01 * amax)
@@ -385,6 +581,8 @@ class dk(collections.abc.Mapping):
 		else:
 			ax = fig.add_subplot(polar=True)
 
+		if varname == 'current' and 'data' not in self.variables['potential']:
+			self._ensure_var_loaded_for_active('potential')
 		potential = self.variables['potential']['data'] if varname == 'current' else None
 
 		plot_polar_field(

@@ -232,7 +232,7 @@ def makePlot(i, remixFile, nStp, args, varDict):
         filenameN = "{}.{:0>{n}d}.png".format("remix_n", i, n=n_pad)
         outPathN = os.path.join(outDir, filenameN)
         filenameS = "{}.{:0>{n}d}.png".format("remix_s", i, n=n_pad)
-        outPathS = os.path.join(outDir, filenameN)
+        outPathS = os.path.join(outDir, filenameS)
         if not do_overwrite and os.path.exists(outPathN) and os.path.exists(outPathS):
             return
 
@@ -362,7 +362,6 @@ def makePlot(i, remixFile, nStp, args, varDict):
 
         # Save to file
         kv.savePic(outPath)
-        os.fsync(os.open(outPath, os.O_WRONLY))  # Ensure data is flushed to disk
 
         # Release this hemisphere's lazily-loaded Step datasets (e.g.
         # 'Pedersen conductance NORTH') now that its plots are saved, so
@@ -498,21 +497,36 @@ def main():
             #    for _ in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
             #        #f.result()
             #        pass
-            with Pool(processes=ncpus) as pool:
+            with Pool(processes=ncpus, maxtasksperchild=1) as pool:
             #    pool.starmap(makePlot, tqdm.tqdm(ag, total=len(ag)))
             #    list(tqdm.tqdm(pool.starmap(makePlot, ag), total=len(ag)))
             #    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag), total=len(ag)):
             #        f  # or handle result if needed
                 try:
-                    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag), total=len(ag)):
+                    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag, chunksize=1), total=len(ag)):
                         f  # No need for f.result(), just iterate to trigger exceptions
+                except KeyboardInterrupt:
+                    print("Interrupted by user. Terminating worker pool...")
+                    pool.terminate()
+                    pool.join()
+                    return
+                except RuntimeError as e:
+                    # Python 3.12 can raise this while unwinding
+                    # multiprocessing iterator state during Ctrl-C.
+                    if str(e) == 'release unlocked lock':
+                        print("Interrupted during pool shutdown. Worker pool terminated.")
+                        pool.terminate()
+                        pool.join()
+                        return
+                    print(f"Runtime error in worker process: {e}")
+                    pool.terminate()
+                    pool.join()
+                    raise
                 except Exception as e:
                     print(f"Error in worker process: {e}")
                     pool.terminate()
                     pool.join()
                     raise  # Optionally re-raise to stop the script
-                pool.close()
-                pool.join()
             #with Pool(processes=ncpus) as pool:
             #    iterable = [(i, 'x') for i in range(10)]
             #    for f in tqdm.tqdm(istarmap(pool,makePlot, ag),

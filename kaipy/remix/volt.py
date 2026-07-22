@@ -24,11 +24,14 @@ import h5py
 import numpy as np
 
 from kaipy.remix._gridutils import _grid_to_spherical, split_hemisphere, plot_polar_field
+from kaipy.kdefs import RionE
 
 # Axis of the Volt global grid/field arrays along which colatitude (theta)
 # varies (the other axis, 0, is the periodic azimuthal/phi direction, which
 # is already closed since it repeats its first grid point at the end).
 THETA_AXIS = 1
+PHI_AXIS = 0
+Ri = RionE  # radius of ionosphere in 1000 km
 
 # TubeShell datasets live one group deeper than the Step-level 'Potential_*'
 # datasets (Step#N/TubeShell/<name>), so LazyVoltData needs to know which
@@ -96,6 +99,25 @@ class LazyVoltData(collections.abc.Mapping):
 		self._cache[key] = data
 		return data
 
+	def preload(self, keys):
+		"""
+		Load multiple Step datasets in a single HDF5 open/close cycle.
+
+		Only missing keys known to this Step are read and cached.
+		"""
+		missing = []
+		for key in keys:
+			if key in self._cache:
+				continue
+			if self._path_for(key) is not None:
+				missing.append(key)
+		if not missing:
+			return
+		with h5py.File(self.h5file, 'r') as f:
+			step_group = f[self._group]
+			for key in missing:
+				self._cache[key] = step_group[self._path_for(key)][:]
+
 	def __contains__(self, key):
 		return key in self._cache or self._path_for(key) is not None
 
@@ -154,30 +176,44 @@ class volt(collections.abc.Mapping):
 		self.ion = LazyVoltData(h5file, step)
 		self.Initialized = False
 		self.grid = {}
+		self._global_grid = {}
+		self._global_variables = {}
+		self._potential_key = None
+		self._active_hemisphere = None
+		self._hemi_cache = {}
 
 		self.variables = {
 			'potential': {'min': -100, 'max': 100},
 			'current': {'min': -1.5, 'max': 1.5},
+			'sigmap': {'min': 1, 'max': 20},
+			'sigmah': {'min': 2, 'max': 40},
+			'joule': {'min': 0, 'max': 10},
 		}
 
 	def __getitem__(self, key):
 		if not self.Initialized:
 			raise RuntimeError(
-				"Call init_vars(hemisphere) before accessing data by key."
+				"Call init_vars() first, then set_hemisphere(hemisphere) before accessing hemisphere data by key."
+			)
+		if self._active_hemisphere is None:
+			raise RuntimeError(
+				"No active hemisphere selected. Call set_hemisphere('NORTH'|'SOUTH') first."
 			)
 		if key in ('X', 'Y', 'R', 'THETA'):
 			return self.grid[key]
+		if key in self.variables and 'data' not in self.variables[key]:
+			self._ensure_var_loaded_for_active(key)
 		if key in self.variables and 'data' in self.variables[key]:
 			return self.variables[key]['data']
 		raise KeyError(key)
 
 	def __contains__(self, key):
-		if not self.Initialized:
+		if not self.Initialized or self._active_hemisphere is None:
 			return False
 		return key in ('X', 'Y', 'R', 'THETA') or (key in self.variables and 'data' in self.variables[key])
 
 	def __iter__(self):
-		if not self.Initialized:
+		if not self.Initialized or self._active_hemisphere is None:
 			return iter(())
 		return iter(['X', 'Y', 'R', 'THETA'] + [k for k, v in self.variables.items() if 'data' in v])
 
@@ -208,35 +244,183 @@ class volt(collections.abc.Mapping):
 		r, theta = _grid_to_spherical(x.T, y.T)
 		return r.T, theta.T
 
-	def init_vars(self, hemisphere):
+	def _source_key_for_var(self, varname):
+		if varname == 'potential':
+			return self._potential_key
+		mapping = {
+			'current': 'J11i',
+			'sigmap': 'Pedersen conductance',
+			'sigmah': 'Hall conductance',
+		}
+		return mapping.get(varname)
+
+	def _ensure_global_var(self, varname):
+		"""Ensure a processed global variable exists in self._global_variables."""
+		if varname in self._global_variables:
+			return
+
+		if varname == 'joule':
+			return
+
+		source_key = self._source_key_for_var(varname)
+		if source_key is None:
+			raise KeyError(varname)
+		if source_key not in self.ion:
+			raise KeyError(
+				"Volt dataset '%s' is not available in Step#%d" % (source_key, self.ion.step)
+			)
+		self._global_variables[varname] = self.ion[source_key]
+
+	def _ensure_var_loaded_for_active(self, varname):
+		"""Ensure variable data exists for the currently active hemisphere."""
+		if self._active_hemisphere is None:
+			raise RuntimeError(
+				"No active hemisphere selected. Call set_hemisphere('NORTH'|'SOUTH') first."
+			)
+
+		if varname == 'joule':
+			self._ensure_var_loaded_for_active('potential')
+			self._ensure_var_loaded_for_active('sigmap')
+			self.variables['joule']['data'] = self.joule() * 1.e3
+			return
+
+		self._ensure_global_var(varname)
+		h = self._active_hemisphere
+		if h not in self._hemi_cache:
+			self.set_hemisphere(h)
+
+		entry = self._hemi_cache[h]
+		if varname not in entry['vars']:
+			entry['vars'][varname] = split_hemisphere(self._global_variables[varname], h, THETA_AXIS)
+
+		if varname in self.variables:
+			self.variables[varname]['data'] = entry['vars'][varname]
+
+	def init_vars(self, hemisphere=None):
 		"""
-		Initialize the variables based on the given hemisphere.
+		Initialize global data once for this Step, and optionally select a
+		hemisphere for immediate compatibility with legacy call patterns.
 
 		Args:
-			hemisphere (str): The hemisphere ('north' or 'south').
+			hemisphere (str, optional): If provided, immediately calls
+				set_hemisphere(hemisphere).
 
 		Returns:
 			None
 		"""
-		h = hemisphere.upper()
+		# Prefer base potential for plotting; fall back to total if base is
+		# unavailable in older files.
+		if 'Potential_base' in self.ion:
+			potential_key = 'Potential_base'
+		elif 'Potential_total' in self.ion:
+			potential_key = 'Potential_total'
+		else:
+			raise KeyError("Neither 'Potential_base' nor 'Potential_total' found in Volt Step data.")
+		self._potential_key = potential_key
 
-		x = split_hemisphere(self.ion['X'], h, THETA_AXIS)
-		y = split_hemisphere(self.ion['Y'], h, THETA_AXIS)
+		required_keys = [potential_key, 'J11i']
+		missing = [k for k in required_keys if k not in self.ion]
+		if missing:
+			raise KeyError("Missing required Volt datasets: %s" % ", ".join(missing))
+
+		optional_keys = [k for k in ['Pedersen conductance', 'Hall conductance'] if k in self.ion]
+		needed_keys = required_keys + optional_keys
+
+		# Preload required Step datasets in one transaction.
+		self.ion.preload(needed_keys)
+
+		x = self.ion['X']
+		y = self.ion['Y']
 		r, theta = self.get_spherical(x, y)
-		self.grid = {'X': x, 'Y': y, 'R': r, 'THETA': theta}
-
-		self.variables['potential']['data'] = split_hemisphere(self.ion['Potential_total'], h, THETA_AXIS)
-		self.variables['current']['data'] = split_hemisphere(self.ion['J11i'], h, THETA_AXIS)
+		self._global_grid = {'X': x, 'Y': y, 'R': r, 'THETA': theta}
+		self._global_variables = {
+			'potential': self.ion[potential_key],
+			'current': self.ion['J11i'],
+		}
+		if 'Pedersen conductance' in self.ion:
+			self._global_variables['sigmap'] = self.ion['Pedersen conductance']
+		if 'Hall conductance' in self.ion:
+			self._global_variables['sigmah'] = self.ion['Hall conductance']
 
 		self.Initialized = True
+		self._active_hemisphere = None
+		self._hemi_cache.clear()
+		self.grid = {}
+		for var in self.variables.values():
+			var.pop('data', None)
 
-	def plot(self, varname, contour_step=10., min_lat=45., gs=None, doCB=True, doCBVert=True):
+		if hemisphere is not None:
+			self.set_hemisphere(hemisphere)
+
+	def set_hemisphere(self, hemisphere):
+		"""Select a hemisphere view by slicing already-loaded global arrays."""
+		if not self.Initialized:
+			raise RuntimeError(
+				"Call init_vars() before selecting a hemisphere."
+			)
+		h = hemisphere.upper()
+		if h not in ('NORTH', 'SOUTH'):
+			raise ValueError("hemisphere must be 'NORTH' or 'SOUTH'")
+
+		if h not in self._hemi_cache:
+			hemi_grid = {
+				'X': split_hemisphere(self._global_grid['X'], h, THETA_AXIS),
+				'Y': split_hemisphere(self._global_grid['Y'], h, THETA_AXIS),
+				'R': split_hemisphere(self._global_grid['R'], h, THETA_AXIS),
+				'THETA': split_hemisphere(self._global_grid['THETA'], h, THETA_AXIS),
+			}
+			hemi_vars = {
+				k: split_hemisphere(v, h, THETA_AXIS)
+				for k, v in self._global_variables.items()
+			}
+			# Keep only the active hemisphere cache to limit per-worker memory.
+			self._hemi_cache = {h: {'grid': hemi_grid, 'vars': hemi_vars}}
+
+		entry = self._hemi_cache[h]
+		self.grid = entry['grid']
+		for key in self.variables:
+			self.variables[key].pop('data', None)
+		self.variables['potential']['data'] = entry['vars']['potential']
+		self.variables['current']['data'] = entry['vars']['current']
+		if 'sigmap' in entry['vars']:
+			self.variables['sigmap']['data'] = entry['vars']['sigmap']
+		if 'sigmah' in entry['vars']:
+			self.variables['sigmah']['data'] = entry['vars']['sigmah']
+		self._active_hemisphere = h
+
+	def efield(self, ri=Ri * 1e3):
+		"""Calculate E-field components from the current hemisphere potential."""
+		if not self.Initialized or self._active_hemisphere is None:
+			raise RuntimeError(
+				"Call init_vars() and set_hemisphere() before efield()."
+			)
+
+		Psi = self.variables['potential']['data']
+		r = self.grid['R']
+		theta_colat = np.arcsin(np.clip(r, -1., 1.))
+		phi = self.grid['THETA']
+
+		dPsi_dtheta = np.gradient(Psi, axis=THETA_AXIS) / np.gradient(theta_colat, axis=THETA_AXIS)
+		dPsi_dphi = np.gradient(Psi, axis=PHI_AXIS) / np.gradient(phi, axis=PHI_AXIS)
+
+		etheta = dPsi_dtheta / ri
+		ephi = dPsi_dphi / (ri * np.sin(theta_colat))
+
+		return (-etheta, -ephi)
+
+	def joule(self):
+		"""Calculate Joule heating in W/m^2 using Volt potential and SigmaP."""
+		etheta, ephi = self.efield()
+		SigmaP = self.variables['sigmap']['data']
+		return SigmaP * (etheta ** 2 + ephi ** 2)
+
+	def plot(self, varname, contour_step=10., min_lat=45., gs=None, doCB=True, doCBVert=True, hemisphere=None):
 		"""
 		Plot the specified Volt variable on a polar grid for the currently
 		initialized hemisphere.
 
 		Args:
-			varname (str): One of 'potential', 'current'.
+			varname (str): One of 'potential', 'current', 'sigmap', 'sigmah', 'joule'.
 			contour_step (float): Spacing in kV between overplotted potential
 				contours on the 'current' panel. Levels are always symmetric
 				about, and include, zero (see kaipy.remix._gridutils.contour_levels).
@@ -259,19 +443,31 @@ class volt(collections.abc.Mapping):
 		import matplotlib.cm as cm
 		import matplotlib.pyplot as plt
 
-		if not self.Initialized:
+		if hemisphere is not None:
+			self.set_hemisphere(hemisphere)
+
+		if not self.Initialized or self._active_hemisphere is None:
 			raise RuntimeError(
-				"Variables should be initialized for the specific hemisphere (call init_vars) prior to plotting."
+				"Call init_vars() and select hemisphere with set_hemisphere() (or pass hemisphere=...) prior to plotting."
 			)
 
 		cblabels = {
 			'potential': r'Potential [kV]',
 			'current': r'Current density [$\mu$A/m$^2$]',
+			'sigmap': r'Pedersen conductance [S]',
+			'sigmah': r'Hall conductance [S]',
+			'joule': r'Joule heating [mW/m$^2$]',
 		}
 		cmaps = {
 			'potential': cm.RdBu_r,
 			'current': cm.RdBu_r,
+			'sigmap': None,
+			'sigmah': None,
+			'joule': cm.inferno,
 		}
+
+		if varname == 'joule':
+			self._ensure_var_loaded_for_active('joule')
 
 		r = self.grid['R']
 		theta = self.grid['THETA']
