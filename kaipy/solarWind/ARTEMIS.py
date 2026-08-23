@@ -1,15 +1,12 @@
 # Standard modules
 import datetime
-import sys
 import time
 import numpy
-import numpy as np
 import kaipy.transform
 from cdasws import CdasWs
 from kaipy.solarWind.OMNI import OMNI
 from kaipy.solarWind.SolarWind import SolarWind
 from kaipy.kdefs import *
-from scipy.signal import medfilt
 
 class ARTEMIS(OMNI):
     """
@@ -22,6 +19,8 @@ class ARTEMIS(OMNI):
         doFilter (bool): Flag indicating whether to apply coarse filtering to remove outliers. Default is False.
         sigmaVal (float): The number of standard deviations to use for coarse filtering. Default is 3.0.
         spacecraft (str): Spacecraft to use for bowshock position ('ARTEMIS_P2', 'MMS1', 'WIND', 'ACE'). Default is 'ARTEMIS_P2'.
+        temperature_source (str): Which value populates the primary 'Temperature' output column,
+            'omni' or 'instrument'. Default is 'omni'.
 
     Attributes:
         filter (bool): Flag indicating whether filtering is enabled.
@@ -44,7 +43,9 @@ class ARTEMIS(OMNI):
         _interpolate_nans(self, arr): Interpolates NaN values in an array.
     """
 
-    def __init__(self, t0=None, t1=None, doFilter=False, sigmaVal=3.0, spacecraft=None):
+    def __init__(self, t0=None, t1=None, doFilter=False, sigmaVal=3.0, spacecraft=None,
+                 temperature_source='omni', temperature_fit_method='linear',
+                 propagation_velocity_mode='bulk', propagation_smooth_window_sec=1800.0):
         """
         Initialize the ARTEMIS class.
 
@@ -53,12 +54,51 @@ class ARTEMIS(OMNI):
             doFilter (bool, optional): Flag indicating whether to apply filtering. Defaults to False.
             sigmaVal (float, optional): The value of sigma for filtering. Defaults to 3.0.
             spacecraft (str, optional): Spacecraft for bowshock position. Defaults to 'ARTEMIS_P2'.
+            temperature_source (str, optional): Which value populates the primary 'Temperature'
+                output column -- 'omni' (default) uses the OMNI temperature propagated to
+                target_x; 'instrument' uses the P1/P2 instrument-merged temperature. The other
+                one is always still available in 'Temperature_Instrument' (instrument-merged,
+                regardless of this setting).
+            temperature_fit_method (str, optional): How each probe's raw instrument temperature
+                is calibrated against OMNI before being used (as 'Temperature_Instrument' and,
+                if temperature_source='instrument', as 'Temperature'):
+                'linear' (default): per-probe ordinary least squares, T_omni ~= a + b*T_instrument
+                    (a constant offset plus a constant gain).
+                'velocity': the velocity-dependent model from Artemyev et al. (2018, JGR Space
+                    Physics, https://doi.org/10.1029/2018JA025904) for the THEMIS/ARTEMIS ESA's
+                    known velocity-dependent overestimate of solar wind ion temperature (poor
+                    angular resolution outside its ~400 km/s nominal solar wind beam energy):
+                    T_omni ~= a*W + (b0 + b1*W)*T_instrument, W = (|v_instrument|/400 km/s)^2,
+                    fit per probe via ordinary least squares on [W, T_instrument, W*T_instrument].
+            propagation_velocity_mode (str, optional): What Vx drives each probe's per-sample
+                ballistic propagation delay ((target_x - x)*RE_km/vx) to target_x -- 'instantaneous'
+                (default) uses that exact sample's own interpolated Vx, which can stagger the
+                shifted timeline unevenly (samples bunch up or spread out) whenever Vx itself is
+                changing quickly. 'bulk' uses one representative (median) Vx for the whole probe/
+                fetch window for every sample's delay. 'sliding' uses a centered rolling median of
+                Vx over propagation_smooth_window_sec, tracking the overall trend without reacting
+                to sample-to-sample noise.
+            propagation_smooth_window_sec (float, optional): Centered window width (seconds) for
+                propagation_velocity_mode='sliding'. Default 1800.0 (30 min). Unused otherwise.
         """
         SolarWind.__init__(self)
 
         self.filter = doFilter
         self.sigma = sigmaVal
         self.spacecraft = spacecraft
+        if temperature_source not in ('omni', 'instrument'):
+            raise ValueError(f"temperature_source must be 'omni' or 'instrument', got {temperature_source!r}")
+        self.temperature_source = temperature_source
+        if temperature_fit_method not in ('linear', 'velocity'):
+            raise ValueError(f"temperature_fit_method must be 'linear' or 'velocity', got {temperature_fit_method!r}")
+        self.temperature_fit_method = temperature_fit_method
+        if propagation_velocity_mode not in ('instantaneous', 'bulk', 'sliding'):
+            raise ValueError(
+                f"propagation_velocity_mode must be 'instantaneous', 'bulk', or 'sliding', "
+                f"got {propagation_velocity_mode!r}"
+            )
+        self.propagation_velocity_mode = propagation_velocity_mode
+        self.propagation_smooth_window_sec = propagation_smooth_window_sec
 
         self.bad_data = [-999.900, 
                          99999.9, # V
@@ -118,154 +158,6 @@ class ARTEMIS(OMNI):
             f"Last error: {last_error}"
         ) from last_error
 
-    def __get_position(self, dataset, var_name, start_time_str, end_time_str):
-        """
-        Retrieve spacecraft position data from CDAWeb in Earth radii (RE).
-
-        Args:
-            dataset (str): CDAWeb dataset name.
-            var_name (str): Variable name for position data.
-            start_time_str (str): Start time in format 'YYYY-MM-DDTHH:MM:SSZ'.
-            end_time_str (str): End time in format 'YYYY-MM-DDTHH:MM:SSZ'.
-
-        Returns:
-            tuple: (times, x, y, z) where times is a list of datetime objects and x, y, z are position arrays in RE.
-        """
-        cdas = CdasWs()
-        status, result = self.__cdas_get_data(cdas, dataset, [var_name], start_time_str, end_time_str)
-        if not result:
-            raise ValueError(f"No data found for {dataset}")
-
-        time_key = 'Epoch' if 'Epoch' in result.keys() else 'Epoch_state'
-        t = result[time_key]
-        pos = result[var_name]
-
-        # Convert position from km to RE if necessary
-        if numpy.any(pos[:, 0] > 1000):
-            pos = pos / 6371  # km to RE
-
-        return t, pos[:, 0], pos[:, 1], pos[:, 2]
-
-    def __select_spacecraft(self, start_time_str, end_time_str, spacecrafts):
-        """
-        Select ARTEMIS B or C based on which has the larger average X position (RE) in GSE coordinates.
-
-        Args:
-            start_time_str (str): Start time in format 'YYYY-MM-DDTHH:MM:SSZ'.
-            end_time_str (str): End time in format 'YYYY-MM-DDTHH:MM:SSZ'.
-
-        Returns:
-            str: Selected spacecraft ('ARTEMIS_P1' for B, 'ARTEMIS_P2' for C).
-        """
-        x_means = {}
-        y_means = {}
-        for name, (dataset, var_name, letter) in spacecrafts.items():
-            try:
-                _, x, y, _ = self.__get_position(dataset, var_name, start_time_str, end_time_str)
-                x_means[name] = numpy.nanmean(x)
-                y_means[name] = numpy.nanmean(y)
-            except Exception as e:
-                print(f"Failed to get position for {name}: {e}")
-                x_means[name] = -numpy.inf
-                y_means[name] = 0.0
-        selected = min(x_means, key=x_means.get)
-        mean_x = x_means[selected]
-        mean_y = y_means[selected]
-        # Calculate MLT (in hours)
-        angle_rad = numpy.arctan2(mean_y, mean_x)
-        mlt = (angle_rad * 12 / numpy.pi) + 12
-        R = numpy.sqrt(mean_x**2 + mean_y**2)
-        print(f"Selected spacecraft: {selected} (Mean X: {mean_x:.2f} RE, Mean Y: {mean_y:.2f} RE, MLT: {mlt:.2f})")
-        if not (6 <= mlt <= 18):
-            print(f"ERROR: Selected spacecraft {selected} is not in the solar wind (MLT={mlt:.2f} not in [6, 18])")
-            sys.exit(1)
-        return selected
-
-    def __get_spacecraft_mlt(self, x, y):
-        """Calculate MLT (0-24) from GSE X,Y position."""
-        angle_rad = numpy.arctan2(y, x)
-        mlt = (angle_rad * 12 / numpy.pi) + 12
-        return mlt % 24
-
-    def __evaluate_spacecraft_position(self, x, y):
-        """
-        Evaluate if spacecraft is in good position (dayside/flank, not in lunar wake).
-        Returns True if MLT is in [6, 18] (good solar wind position).
-        """
-        mlt = self.__get_spacecraft_mlt(x, y)
-        return 6 <= mlt <= 18
-
-    def __merge_dual_spacecraft_data(self, data_p1, data_p2, x_p1, y_p1, x_p2, y_p2, time_p1, time_p2):
-        """
-        Merge data from two spacecraft using continuity preference and position quality.
-        
-        Strategy:
-        - Prefer staying with current spacecraft (continuity)
-        - Switch only if current spacecraft has bad data AND other has good data
-        - Position preference: favor spacecraft in MLT [6,18]
-        
-        Returns:
-            tuple: (merged_data, spacecraft_source) where spacecraft_source indicates which spacecraft was used at each point
-        """
-        n_times = len(time_p1)
-        merged_data = numpy.full_like(data_p1, numpy.nan)
-        spacecraft_source = numpy.zeros(n_times, dtype=int)  # 1 for P1, 2 for P2
-        
-        current_spacecraft = 1  # Start with P1
-        
-        for i in range(n_times):
-            # Check data quality
-            p1_valid = not numpy.isnan(data_p1[i])
-            p2_valid = not numpy.isnan(data_p2[i])
-            
-            # Check position quality (MLT)
-            p1_in_sw = self.__evaluate_spacecraft_position(x_p1[i], y_p1[i]) if not numpy.isnan(x_p1[i]) else False
-            p2_in_sw = self.__evaluate_spacecraft_position(x_p2[i], y_p2[i]) if not numpy.isnan(x_p2[i]) else False
-            
-            # Decision logic with continuity preference
-            if current_spacecraft == 1:
-                # Currently on P1
-                if p1_valid and p1_in_sw:
-                    # P1 is still good, stay with it
-                    merged_data[i] = data_p1[i]
-                    spacecraft_source[i] = 1
-                elif p2_valid and p2_in_sw:
-                    # P1 failed, switch to P2 if good
-                    merged_data[i] = data_p2[i]
-                    spacecraft_source[i] = 2
-                    current_spacecraft = 2
-                elif p1_valid:
-                    # P1 still has data, use it even if not in SW
-                    merged_data[i] = data_p1[i]
-                    spacecraft_source[i] = 1
-                elif p2_valid:
-                    # Fall back to P2
-                    merged_data[i] = data_p2[i]
-                    spacecraft_source[i] = 2
-                    current_spacecraft = 2
-            else:
-                # Currently on P2
-                if p2_valid and p2_in_sw:
-                    # P2 is still good, stay with it
-                    merged_data[i] = data_p2[i]
-                    spacecraft_source[i] = 2
-                elif p1_valid and p1_in_sw:
-                    # P2 failed, switch to P1 if good
-                    merged_data[i] = data_p1[i]
-                    spacecraft_source[i] = 1
-                    current_spacecraft = 1
-                elif p2_valid:
-                    # P2 still has data, use it even if not in SW
-                    merged_data[i] = data_p2[i]
-                    spacecraft_source[i] = 2
-                elif p1_valid:
-                    # Fall back to P1
-                    merged_data[i] = data_p1[i]
-                    spacecraft_source[i] = 1
-                    current_spacecraft = 1
-        
-        return merged_data, spacecraft_source
-    
     def __readData(self, t0, t1):
         """
         Read dual-ARTEMIS solar wind data, evaluate spatial priority and wake vetos 
@@ -376,20 +268,87 @@ class ARTEMIS(OMNI):
 
         # ===== PROPAGATION TO EARTH REFERENCE PLANE (X_GSE = 30 RE) =====
         print(f"\n=== PROPAGATION CALCULATION ===")
-        def calculate_propagation_delay(pos_x, pos_time, vel_x, vel_time, target_x, t0):
-            vel_time_delta = numpy.array([(dt - t0).total_seconds() for dt in vel_time])
+        def propagate_timeline(sample_time, pos_x, pos_time, vel_x, vel_time, target_x, t0):
+            """
+            Per-sample ballistic propagation delay for an arbitrary `sample_time` timeline
+            (position and velocity are independently interpolated onto that same timeline
+            first, so B-field/position channels get their own per-sample delay rather than a
+            single scalar offset borrowed from the velocity channel's first point).
+            """
+            sample_time_delta = numpy.array([(dt - t0).total_seconds() for dt in sample_time])
             pos_time_delta = numpy.array([(dt - t0).total_seconds() for dt in pos_time])
-            x_at_vel_time = numpy.interp(vel_time_delta, pos_time_delta, pos_x)
-            distance_km = (target_x - x_at_vel_time) * 6371.0
-            propagation_delay = distance_km / vel_x
-            return vel_time_delta + propagation_delay, vel_time_delta
-        
+            vel_time_delta = numpy.array([(dt - t0).total_seconds() for dt in vel_time])
+            x_at_sample = numpy.interp(sample_time_delta, pos_time_delta, pos_x)
+            vx_at_sample = numpy.interp(sample_time_delta, vel_time_delta, vel_x)
+            distance_km = (target_x - x_at_sample) * 6371.0
+            propagation_delay = distance_km / vx_at_sample
+            return sample_time_delta + propagation_delay
+
         pos_x_p1 = data_p1['pos_xyz'][:, 0]
         pos_x_p2 = data_p2['pos_xyz'][:, 0]
-        
-        shifted_time_p1, vel_time_delta_p1 = calculate_propagation_delay(pos_x_p1, data_p1['pos_time'], data_p1['vel'][:, 0], data_p1['peem_time'], target_x, t0)
-        shifted_time_p2, vel_time_delta_p2 = calculate_propagation_delay(pos_x_p2, data_p2['pos_time'], data_p2['vel'][:, 0], data_p2['peem_time'], target_x, t0)
-        
+
+        def prepare_propagation_vx(vel_x, vel_time):
+            """
+            The Vx that drives each sample's ballistic propagation delay
+            ((target_x - x)*RE_km/vx), per self.propagation_velocity_mode:
+            'instantaneous' (default) uses the sample's own Vx unchanged; 'bulk' replaces it
+            with one representative (median) Vx for the whole probe/fetch window; 'sliding'
+            uses a centered rolling median over propagation_smooth_window_sec. The latter two
+            avoid the shifted timeline staggering (samples locally bunching up or spreading
+            out) that a rapidly-changing instantaneous Vx can otherwise cause.
+            """
+            vel_x = numpy.asarray(vel_x, dtype=float)
+            if self.propagation_velocity_mode == 'instantaneous':
+                return vel_x
+            vt = numpy.array([(dt - t0).total_seconds() for dt in vel_time])
+            finite = numpy.isfinite(vel_x)
+            if not finite.any():
+                return vel_x
+            if self.propagation_velocity_mode == 'bulk':
+                return numpy.full(len(vel_x), numpy.nanmedian(vel_x[finite]))
+            # 'sliding': centered rolling median, two-pointer scan (vt is native-cadence sorted)
+            ft, fv = vt[finite], vel_x[finite]
+            half = self.propagation_smooth_window_sec / 2.0
+            out = numpy.full(len(vel_x), numpy.nan)
+            j0 = j1 = 0
+            m = len(ft)
+            for i in range(len(vel_x)):
+                while j0 < m and ft[j0] < vt[i] - half:
+                    j0 += 1
+                if j1 < j0:
+                    j1 = j0
+                while j1 < m and ft[j1] <= vt[i] + half:
+                    j1 += 1
+                if j1 > j0:
+                    out[i] = numpy.median(fv[j0:j1])
+            return out
+
+        vx_prop_p1 = prepare_propagation_vx(data_p1['vel'][:, 0], data_p1['peem_time'])
+        vx_prop_p2 = prepare_propagation_vx(data_p2['vel'][:, 0], data_p2['peem_time'])
+
+        shifted_time_p1 = propagate_timeline(
+            data_p1['peem_time'], pos_x_p1, data_p1['pos_time'], vx_prop_p1, data_p1['peem_time'], target_x, t0
+        )
+        shifted_time_p2 = propagate_timeline(
+            data_p2['peem_time'], pos_x_p2, data_p2['pos_time'], vx_prop_p2, data_p2['peem_time'], target_x, t0
+        )
+
+        # The propagation delay varies per sample (it depends on Vx), so the shifted timeline
+        # is not guaranteed to stay monotonic even though the native timeline is -- sort once
+        # here and reorder every PEEM-cadence channel the same way before any interpolation
+        # that requires a monotonic x_old (interp_finite uses searchsorted).
+        sort_peem_p1 = numpy.argsort(shifted_time_p1)
+        shifted_time_p1 = shifted_time_p1[sort_peem_p1]
+        data_p1_vel = data_p1['vel'][sort_peem_p1]
+        data_p1_density = data_p1['density'][sort_peem_p1]
+        data_p1_peem_qual = data_p1['peem_qual'][sort_peem_p1]
+
+        sort_peem_p2 = numpy.argsort(shifted_time_p2)
+        shifted_time_p2 = shifted_time_p2[sort_peem_p2]
+        data_p2_vel = data_p2['vel'][sort_peem_p2]
+        data_p2_density = data_p2['density'][sort_peem_p2]
+        data_p2_peem_qual = data_p2['peem_qual'][sort_peem_p2]
+
         all_shifted_times = numpy.sort(numpy.concatenate([shifted_time_p1, shifted_time_p2]))
         common_times = all_shifted_times[~numpy.isnan(all_shifted_times)]
         requested_duration_sec = (t1 - t0).total_seconds()
@@ -431,42 +390,17 @@ class ARTEMIS(OMNI):
         
         peim_time_delta_p1 = numpy.array([(dt - t0).total_seconds() for dt in data_p1['peim_time']])
         peim_time_delta_p2 = numpy.array([(dt - t0).total_seconds() for dt in data_p2['peim_time']])
-        pos_time_delta_p1 = numpy.array([(dt - t0).total_seconds() for dt in data_p1['pos_time']])
-        pos_time_delta_p2 = numpy.array([(dt - t0).total_seconds() for dt in data_p2['pos_time']])
 
         # Convert eV to Kelvin
         temp_p1_k = total_t_p1 * 11604.0
         temp_p2_k = total_t_p2 * 11604.0
 
-        # Grid the instrument temperatures onto the common timeline
+        # Grid the instrument temperatures onto the common timeline. Merged with the same
+        # per-sample source selection (src_vx_filled, computed below) as B/V/n, rather than a
+        # separate 3D-lunar-distance tiebreaker -- so temperature can no longer come from a
+        # different probe than the fields at the same instant.
         te_p1_grid = interp_finite(common_times, peim_time_delta_p1, temp_p1_k)
         te_p2_grid = interp_finite(common_times, peim_time_delta_p2, temp_p2_k)
-
-        # ---- SELF-CONTAINED SEQUENCING TIEBREAKER ----
-        # Extract direct 3D distances from the Moon to use as an independent local tiebreaker
-        r_p1_x = interp_finite(common_times, pos_time_delta_p1, data_p1['pos_xyz_sse'][:, 0])
-        r_p1_y = interp_finite(common_times, pos_time_delta_p1, data_p1['pos_xyz_sse'][:, 1])
-        r_p1_z = interp_finite(common_times, pos_time_delta_p1, data_p1['pos_xyz_sse'][:, 2])
-        r_3d_p1 = numpy.sqrt(r_p1_x**2 + r_p1_y**2 + r_p1_z**2)
-
-        r_p2_x = interp_finite(common_times, pos_time_delta_p2, data_p2['pos_xyz_sse'][:, 0])
-        r_p2_y = interp_finite(common_times, pos_time_delta_p2, data_p2['pos_xyz_sse'][:, 1])
-        r_p2_z = interp_finite(common_times, pos_time_delta_p2, data_p2['pos_xyz_sse'][:, 2])
-        r_3d_p2 = numpy.sqrt(r_p2_x**2 + r_p2_y**2 + r_p2_z**2)
-
-        # Fallback vectors for unallocated/NaN coordinates
-        r_3d_p1[numpy.isnan(r_3d_p1)] = 0.0
-        r_3d_p2[numpy.isnan(r_3d_p2)] = 0.0
-
-        # Merge on-the-fly: Defer to whichever probe is further from the lunar perturbation center
-        te_instrument_merged = numpy.where(r_3d_p1 >= r_3d_p2, te_p1_grid, te_p2_grid)
-        
-        # Cross-probe nan cleanups
-        p1_nan = numpy.isnan(te_instrument_merged) & numpy.isfinite(te_p1_grid)
-        te_instrument_merged[p1_nan] = te_p1_grid[p1_nan]
-        
-        p2_nan = numpy.isnan(te_instrument_merged) & numpy.isfinite(te_p2_grid)
-        te_instrument_merged[p2_nan] = te_p2_grid[p2_nan]
 
         # ===== SHIFT OMNI TEMPERATURE UPSTREAM TO X_GSE = 30 =====
         print(f"Propagating OMNI temperature upstream from BSN to X = {target_x} RE...")
@@ -479,7 +413,14 @@ class ARTEMIS(OMNI):
             oT = numpy.array(fOMNI['Temperature'], dtype=float)
         else:
             raise KeyError("Could not find temperature variable ('T' or 'Temperature') in fOMNI dictionary fields.")
-            
+
+        # This channel is now the primary 'Temperature' output (see row-building below), so
+        # it needs the same fill-value/outlier cleaning every other OMNI channel here already
+        # gets -- previously it fed only the unused 'Temperature_Instrument' slot, so an
+        # uncleaned near-fill value (e.g. ~9999999 K) never mattered downstream.
+        oT = clean_omni_series(oT, 5.0e6)
+
+
         # Extract the OMNI timeline array (seconds relative to t0)
         # Note: If omni_time_delta wasn't calculated above, build it here:
         omni_time_delta = numpy.array([(dt - t0).total_seconds() for dt in fOMNI['Epoch']])
@@ -503,78 +444,172 @@ class ARTEMIS(OMNI):
         # Interpolate the upstream-shifted baseline straight onto the 1-second grid
         te_omni_merged = interp_finite(common_times, t_omni_shifted_sorted, oT_sorted, max_gap_seconds=numpy.inf)
 
-        # ===== DENSITY SCALING =====
-        print(f"\n=== DENSITY SCALING ===")
-        def calc_density_scaling(themis_ne, peem_time_delta, omni_time_delta, oden):
-            ne_interp = numpy.interp(omni_time_delta, peem_time_delta, themis_ne)
-            valid = (oden > 0) & (oden < 999.0) & ~numpy.isnan(ne_interp)
-            return numpy.nanmean(oden[valid]) / numpy.nanmean(ne_interp[valid]) if numpy.sum(valid) > 0 else 1.0
-        
-        peem_time_delta_p1 = numpy.array([(dt - t0).total_seconds() for dt in data_p1['peem_time']])
-        peem_time_delta_p2 = numpy.array([(dt - t0).total_seconds() for dt in data_p2['peem_time']])
-        scale_p1 = calc_density_scaling(data_p1['density'], peem_time_delta_p1, omni_time_delta, oden)
-        scale_p2 = calc_density_scaling(data_p2['density'], peem_time_delta_p2, omni_time_delta, oden)
-        data_p1['density'] *= scale_p1
-        data_p2['density'] *= scale_p2
-        
+        # OMNI density, propagated/gridded exactly like OMNI temperature above (same
+        # sort_idx/t_omni_shifted_sorted) -- this lands the OMNI reference density on the same
+        # target_x-propagated common_times grid the ARTEMIS density will be gridded onto below,
+        # so the density-scaling comparison further down is time-aligned instead of comparing
+        # each series at its own native (unshifted) clock.
+        oden_sorted = oden[sort_idx]
+        n_omni_merged = interp_finite(common_times, t_omni_shifted_sorted, oden_sorted, max_gap_seconds=numpy.inf)
+
         # ===== INTERPOLATE CHANNELS TO TIMELINE =====
         print(f"\n=== INTERPOLATION TO COMMON GRID ===")
-        fgm_time_delta_p1 = numpy.array([(dt - t0).total_seconds() for dt in data_p1['fgm_time']])
-        fgm_time_delta_p2 = numpy.array([(dt - t0).total_seconds() for dt in data_p2['fgm_time']])
-        fgm_time_p1_shifted = fgm_time_delta_p1 + shifted_time_p1[0] - vel_time_delta_p1[0]
-        fgm_time_p2_shifted = fgm_time_delta_p2 + shifted_time_p2[0] - vel_time_delta_p2[0]
-        
+
+        # B-field and position each get their own per-sample propagation delay (via
+        # propagate_timeline) rather than borrowing a single scalar offset from the velocity
+        # channel's first point -- that scalar-offset approach meant one masked velocity
+        # sample could NaN out every B/position value for the whole probe/interval.
+        fgm_time_p1_shifted = propagate_timeline(
+            data_p1['fgm_time'], pos_x_p1, data_p1['pos_time'], vx_prop_p1, data_p1['peem_time'], target_x, t0
+        )
+        fgm_time_p2_shifted = propagate_timeline(
+            data_p2['fgm_time'], pos_x_p2, data_p2['pos_time'], vx_prop_p2, data_p2['peem_time'], target_x, t0
+        )
+        sort_fgm_p1 = numpy.argsort(fgm_time_p1_shifted)
+        sort_fgm_p2 = numpy.argsort(fgm_time_p2_shifted)
+        fgm_time_p1_shifted = fgm_time_p1_shifted[sort_fgm_p1]
+        fgm_time_p2_shifted = fgm_time_p2_shifted[sort_fgm_p2]
+
         # Dynamic tracking fields in GSM for final merge array
-        bx_p1 = interp_finite(common_times, fgm_time_p1_shifted, data_p1['B'][:, 0])
-        by_p1 = interp_finite(common_times, fgm_time_p1_shifted, data_p1['B'][:, 1])
-        bz_p1 = interp_finite(common_times, fgm_time_p1_shifted, data_p1['B'][:, 2])
-        vx_p1 = interp_finite(common_times, shifted_time_p1, data_p1['vel'][:, 0])
-        vy_p1 = interp_finite(common_times, shifted_time_p1, data_p1['vel'][:, 1])
-        vz_p1 = interp_finite(common_times, shifted_time_p1, data_p1['vel'][:, 2])
-        ne_p1 = interp_finite(common_times, shifted_time_p1, data_p1['density'])
-        #te_p1 = interp_finite(common_times, peim_time_delta_p1 + shifted_time_p1[0] - vel_time_delta_p1[0], temp_p1_new)
-        
-        bx_p2 = interp_finite(common_times, fgm_time_p2_shifted, data_p2['B'][:, 0])
-        by_p2 = interp_finite(common_times, fgm_time_p2_shifted, data_p2['B'][:, 1])
-        bz_p2 = interp_finite(common_times, fgm_time_p2_shifted, data_p2['B'][:, 2])
-        vx_p2 = interp_finite(common_times, shifted_time_p2, data_p2['vel'][:, 0])
-        vy_p2 = interp_finite(common_times, shifted_time_p2, data_p2['vel'][:, 1])
-        vz_p2 = interp_finite(common_times, shifted_time_p2, data_p2['vel'][:, 2])
-        ne_p2 = interp_finite(common_times, shifted_time_p2, data_p2['density'])
-        #te_p2 = interp_finite(common_times, peim_time_delta_p2 + shifted_time_p2[0] - vel_time_delta_p2[0], temp_p2_new)
+        bx_p1 = interp_finite(common_times, fgm_time_p1_shifted, data_p1['B'][sort_fgm_p1, 0])
+        by_p1 = interp_finite(common_times, fgm_time_p1_shifted, data_p1['B'][sort_fgm_p1, 1])
+        bz_p1 = interp_finite(common_times, fgm_time_p1_shifted, data_p1['B'][sort_fgm_p1, 2])
+        vx_p1 = interp_finite(common_times, shifted_time_p1, data_p1_vel[:, 0])
+        vy_p1 = interp_finite(common_times, shifted_time_p1, data_p1_vel[:, 1])
+        vz_p1 = interp_finite(common_times, shifted_time_p1, data_p1_vel[:, 2])
+        ne_p1 = interp_finite(common_times, shifted_time_p1, data_p1_density)
+
+        bx_p2 = interp_finite(common_times, fgm_time_p2_shifted, data_p2['B'][sort_fgm_p2, 0])
+        by_p2 = interp_finite(common_times, fgm_time_p2_shifted, data_p2['B'][sort_fgm_p2, 1])
+        bz_p2 = interp_finite(common_times, fgm_time_p2_shifted, data_p2['B'][sort_fgm_p2, 2])
+        vx_p2 = interp_finite(common_times, shifted_time_p2, data_p2_vel[:, 0])
+        vy_p2 = interp_finite(common_times, shifted_time_p2, data_p2_vel[:, 1])
+        vz_p2 = interp_finite(common_times, shifted_time_p2, data_p2_vel[:, 2])
+        ne_p2 = interp_finite(common_times, shifted_time_p2, data_p2_density)
+
+        # ===== TEMPERATURE FIT =====
+        # Raw THEMIS ESA ion-temperature moment was previously used uncalibrated against OMNI
+        # (unlike density, calibrated just below via calc_density_scaling) -- any real
+        # instrument-to-OMNI offset passed straight through. self.temperature_fit_method picks
+        # the calibration model, both fit per probe via ordinary least squares over the
+        # time-aligned common_times overlap:
+        #   'linear'   -- T_omni ~= a + b*T_instrument (constant offset + constant gain).
+        #   'velocity' -- Artemyev et al. (2018, JGR Space Physics, doi:10.1029/2018JA025904)
+        #                 model for the ESA's velocity-dependent overestimate (poor angular
+        #                 resolution outside its ~400 km/s nominal solar wind beam energy):
+        #                 T_omni ~= a*W + (b0 + b1*W)*T_instrument, W = (|v_instrument|/400)^2.
+        print(f"\n=== TEMPERATURE FIT (method={self.temperature_fit_method!r}, per-probe, vs. OMNI) ===")
+
+        def calc_temperature_fit_linear(te_grid, te_omni_grid):
+            valid = numpy.isfinite(te_grid) & (te_grid > 0) & numpy.isfinite(te_omni_grid) & (te_omni_grid > 0)
+            if valid.sum() < 2:
+                return {'a': 0.0, 'b': 1.0}  # not enough overlap to fit -- identity
+            b, a = numpy.polyfit(te_grid[valid], te_omni_grid[valid], 1)
+            return {'a': float(a), 'b': float(b)}
+
+        def apply_temperature_fit_linear(te_grid, coeffs):
+            return coeffs['a'] + coeffs['b'] * te_grid
+
+        def calc_temperature_fit_velocity(te_grid, v_mag_grid, te_omni_grid):
+            W = (v_mag_grid / 400.0) ** 2
+            valid = numpy.isfinite(te_grid) & (te_grid > 0) & numpy.isfinite(te_omni_grid) & \
+                (te_omni_grid > 0) & numpy.isfinite(W)
+            if valid.sum() < 3:
+                return {'a': 0.0, 'b0': 1.0, 'b1': 0.0}  # not enough overlap to fit -- identity
+            Wv, Tv, Yv = W[valid], te_grid[valid], te_omni_grid[valid]
+            design = numpy.column_stack([Wv, Tv, Wv * Tv])
+            (a, b0, b1), *_ = numpy.linalg.lstsq(design, Yv, rcond=None)
+            return {'a': float(a), 'b0': float(b0), 'b1': float(b1)}
+
+        def apply_temperature_fit_velocity(te_grid, v_mag_grid, coeffs):
+            W = (v_mag_grid / 400.0) ** 2
+            return coeffs['a'] * W + (coeffs['b0'] + coeffs['b1'] * W) * te_grid
+
+        if self.temperature_fit_method == 'velocity':
+            v_mag_p1 = numpy.sqrt(vx_p1 ** 2 + vy_p1 ** 2 + vz_p1 ** 2)
+            v_mag_p2 = numpy.sqrt(vx_p2 ** 2 + vy_p2 ** 2 + vz_p2 ** 2)
+            temp_fit_p1 = calc_temperature_fit_velocity(te_p1_grid, v_mag_p1, te_omni_merged)
+            temp_fit_p2 = calc_temperature_fit_velocity(te_p2_grid, v_mag_p2, te_omni_merged)
+            print(f"  P1 temperature fit: T_omni ~= {temp_fit_p1['a']:.3e}*W + "
+                  f"({temp_fit_p1['b0']:.3f} + {temp_fit_p1['b1']:.3e}*W) * T_p1")
+            print(f"  P2 temperature fit: T_omni ~= {temp_fit_p2['a']:.3e}*W + "
+                  f"({temp_fit_p2['b0']:.3f} + {temp_fit_p2['b1']:.3e}*W) * T_p2")
+            te_p1_grid = apply_temperature_fit_velocity(te_p1_grid, v_mag_p1, temp_fit_p1)
+            te_p2_grid = apply_temperature_fit_velocity(te_p2_grid, v_mag_p2, temp_fit_p2)
+        else:
+            temp_fit_p1 = calc_temperature_fit_linear(te_p1_grid, te_omni_merged)
+            temp_fit_p2 = calc_temperature_fit_linear(te_p2_grid, te_omni_merged)
+            print(f"  P1 temperature fit: T_omni ~= {temp_fit_p1['a']:.3e} + {temp_fit_p1['b']:.3f} * T_p1")
+            print(f"  P2 temperature fit: T_omni ~= {temp_fit_p2['a']:.3e} + {temp_fit_p2['b']:.3f} * T_p2")
+            te_p1_grid = apply_temperature_fit_linear(te_p1_grid, temp_fit_p1)
+            te_p2_grid = apply_temperature_fit_linear(te_p2_grid, temp_fit_p2)
+
+        # A fit can push low raw inputs negative (near the intercept, or for 'velocity' at low
+        # W) -- not physical for a temperature, so treat those as missing rather than passing a
+        # negative K value through to everything downstream that assumes temperature >= 0.
+        te_p1_grid[te_p1_grid < 0] = numpy.nan
+        te_p2_grid[te_p2_grid < 0] = numpy.nan
+
+        # ===== DENSITY SCALING =====
+        # ARTEMIS PEEM (electron ESA moment) density is not usable raw -- it needs calibrating
+        # against a trusted reference. Do this here, now that ne_p1/ne_p2 and n_omni_merged are
+        # all already propagated to target_x and gridded onto the same common_times, so the
+        # comparison is time-aligned (previously this ran on each series' own native, unshifted
+        # clock, off by the L1->target_x ballistic transit delay). Each probe gets its own
+        # scalar, computed as the median of per-point OMNI/ARTEMIS ratios (robust to outliers,
+        # unlike a ratio of means) over points where both sides are valid.
+        print(f"\n=== DENSITY SCALING ===")
+        def calc_density_scaling(ne_grid, n_omni_grid):
+            valid = numpy.isfinite(ne_grid) & (ne_grid > 0.5) & numpy.isfinite(n_omni_grid) & \
+                (n_omni_grid > 0) & (n_omni_grid < 999.0)
+            if not valid.any():
+                return 1.0
+            return float(numpy.nanmedian(n_omni_grid[valid] / ne_grid[valid]))
+
+        scale_p1 = calc_density_scaling(ne_p1, n_omni_merged)
+        scale_p2 = calc_density_scaling(ne_p2, n_omni_merged)
+        print(f"  P1 density scale factor: {scale_p1:.3f} | P2 density scale factor: {scale_p2:.3f}")
+        ne_p1 = ne_p1 * scale_p1
+        ne_p2 = ne_p2 * scale_p2
 
         # ===== INTERPOLATION TO COMMON GRID (Temperature Segment) =====
         te_p1 = te_p1_grid
         te_p2 = te_p2_grid
-        
-        pos_time_p1_shifted = pos_time_delta_p1 + shifted_time_p1[0] - vel_time_delta_p1[0]
-        pos_time_p2_shifted = pos_time_delta_p2 + shifted_time_p2[0] - vel_time_delta_p2[0]
-        
+
+        pos_time_p1_shifted = propagate_timeline(
+            data_p1['pos_time'], pos_x_p1, data_p1['pos_time'], vx_prop_p1, data_p1['peem_time'], target_x, t0
+        )
+        pos_time_p2_shifted = propagate_timeline(
+            data_p2['pos_time'], pos_x_p2, data_p2['pos_time'], vx_prop_p2, data_p2['peem_time'], target_x, t0
+        )
+        sort_pos_p1 = numpy.argsort(pos_time_p1_shifted)
+        sort_pos_p2 = numpy.argsort(pos_time_p2_shifted)
+        pos_time_p1_shifted = pos_time_p1_shifted[sort_pos_p1]
+        pos_time_p2_shifted = pos_time_p2_shifted[sort_pos_p2]
+
         # Raw orbital GSE coordinates (used as a fallback tracker if direct SSE fails)
-        x_p1_gse = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz_gse'][:, 0])
-        x_p2_gse = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz_gse'][:, 0])
+        x_p1_gse = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz_gse'][sort_pos_p1, 0])
+        x_p2_gse = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz_gse'][sort_pos_p2, 0])
 
         # Base GSM coordinates for final spatial position outputs
-        x_p1_gsm = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz'][:, 0])
-        y_p1_gsm = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz'][:, 1])
-        z_p1_gsm = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz'][:, 2])
-        x_p2_gsm = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz'][:, 0])
-        y_p2_gsm = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz'][:, 1])
-        z_p2_gsm = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz'][:, 2])
+        y_p1_gsm = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz'][sort_pos_p1, 1])
+        z_p1_gsm = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz'][sort_pos_p1, 2])
+        y_p2_gsm = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz'][sort_pos_p2, 1])
+        z_p2_gsm = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz'][sort_pos_p2, 2])
 
         # Interpolate quality flags to the common timeline ----
-        p1_peem_qual_grid = interp_finite(common_times, shifted_time_p1, data_p1['peem_qual'])
-        p2_peem_qual_grid = interp_finite(common_times, shifted_time_p2, data_p2['peem_qual'])
+        p1_peem_qual_grid = interp_finite(common_times, shifted_time_p1, data_p1_peem_qual)
+        p2_peem_qual_grid = interp_finite(common_times, shifted_time_p2, data_p2_peem_qual)
         # -------------------------------------------------------------------
 
         # Direct SSE grids from state tracks
-        sse_x_p1 = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz_sse'][:, 0])
-        sse_y_p1 = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz_sse'][:, 1])
-        sse_z_p1 = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz_sse'][:, 2])
-        
-        sse_x_p2 = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz_sse'][:, 0])
-        sse_y_p2 = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz_sse'][:, 1])
-        sse_z_p2 = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz_sse'][:, 2])
+        sse_x_p1 = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz_sse'][sort_pos_p1, 0])
+        sse_y_p1 = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz_sse'][sort_pos_p1, 1])
+        sse_z_p1 = interp_finite(common_times, pos_time_p1_shifted, data_p1['pos_xyz_sse'][sort_pos_p1, 2])
+
+        sse_x_p2 = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz_sse'][sort_pos_p2, 0])
+        sse_y_p2 = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz_sse'][sort_pos_p2, 1])
+        sse_z_p2 = interp_finite(common_times, pos_time_p2_shifted, data_p2['pos_xyz_sse'][sort_pos_p2, 2])
 
         # ---- STORM FALLBACK FOR MISSING COORDINATES ----
         # If Berkeley's direct SSE channel is missing (full of NaNs), use raw GSE distance differentials as a backup
@@ -594,10 +629,7 @@ class ARTEMIS(OMNI):
         r_perp_sse_p1 = numpy.sqrt(sse_y_p1**2 + sse_z_p1**2)
         r_perp_sse_p2 = numpy.sqrt(sse_y_p2**2 + sse_z_p2**2)
 
-        # 1. Dynamic lunar shadow cavity cylinder veto setup
-        R_moon_RE = 1737.4 / 6371.0  # ~0.2727 RE
-        #p1_in_geometric_wake = (sse_x_p1 < -1.0) #& (r_perp_sse_p1 <= R_moon_RE*0.5)
-        #p2_in_geometric_wake = (sse_x_p2 < -1.0) #& (r_perp_sse_p2 <= R_moon_RE*0.5)
+        # 1. Lunar wake veto: within 1.5 RE of the Sun-Moon line
         p1_in_geometric_wake = (r_perp_sse_p1 <= 1.5)
         p2_in_geometric_wake = (r_perp_sse_p2 <= 1.5)
 
@@ -618,11 +650,8 @@ class ARTEMIS(OMNI):
         p1_quality_bonus = numpy.where(p1_peem_qual_grid == 0, 2.0, 0.0)
         p2_quality_bonus = numpy.where(p2_peem_qual_grid == 0, 2.0, 0.0)
 
-        # 6. Comprehensive Comprehensive Score Compilation
-        # Positive Sunward exposure (sse_x) | Flank expansion penalty (r_perp) | Near-Moon Sheath Penalty (-) | Tier Bonus (+)
-        #score_p1 = sse_x_p1 - (0.5 * r_perp_sse_p1) - p1_flank_sheath_penalty + p1_quality_bonus
-        #score_p2 = sse_x_p2 - (0.5 * r_perp_sse_p2) - p2_flank_sheath_penalty + p2_quality_bonus
-
+        # 6. Score: prefer whichever probe is farther from the Sun-Moon line, penalized near
+        # the Moon on the nightside flank, bonused for a nominal (0) quality flag.
         score_p1 = r_perp_sse_p1 - p1_flank_sheath_penalty + p1_quality_bonus
         score_p2 = r_perp_sse_p2 - p2_flank_sheath_penalty + p2_quality_bonus
 
@@ -679,7 +708,6 @@ class ARTEMIS(OMNI):
         print(f"P1 used: {n_p1} pts ({100*n_p1/len(common_times):.1f}%) | P2 used: {n_p2} pts ({100*n_p2/len(common_times):.1f}%)")
         print(f"Switch count (Direct SSE Trajectory-lock): {n_sw}")
         
-        a_fit, b0_fit, b1_fit = 0.0, 1.0, 0.0
         ae_merged = interp_finite(common_times, omni_time_delta, ae)
         al_merged = interp_finite(common_times, omni_time_delta, al)
         au_merged = interp_finite(common_times, omni_time_delta, au)
@@ -690,17 +718,20 @@ class ARTEMIS(OMNI):
         yBS = merge_using_source(y_p1_gsm, y_p2_gsm, src_vx_filled)
         zBS = merge_using_source(z_p1_gsm, z_p2_gsm, src_vx_filled)
 
+        # 'Temperature' is populated from whichever source self.temperature_source selects
+        # (see __init__); 'Temperature_Instrument' always carries the P1/P2 instrument-merged
+        # value regardless of that choice, so it's available either way.
+        te_primary = te_omni_merged if self.temperature_source == 'omni' else te_merged
+
         # Build output rows
         rows = []
         for i in range(len(common_times)):
             rows.append([
                 common_times[i] / 60.0, bx_merged[i], by_merged[i], bz_merged[i],
-                vx_merged[i], vy_merged[i], vz_merged[i], ne_merged[i], 
-                #te_omni_merged[i],        # Column 8: Clean Shifted OMNI Temperature
-                te_instrument_merged[i],
+                vx_merged[i], vy_merged[i], vz_merged[i], ne_merged[i],
+                te_primary[i],
                 ae_merged[i], al_merged[i], au_merged[i], symh_merged[i], xBS[i], yBS[i], zBS[i],
-                #te_instrument_merged[i]  # Column 16: Future Use Spacecraft Trace
-                te_omni_merged[i]
+                te_merged[i]
             ])
 
         datanames = ['Time', 'Bx', 'By', 'Bz', 'Vx', 'Vy', 'Vz', 'n', 'Temperature', 'AE', 'AL', 'AU', 'SYMH', 'BowShockX', 'BowShockY', 'BowShockZ', 'Temperature_Instrument']
@@ -710,7 +741,9 @@ class ARTEMIS(OMNI):
             'spacecraft_source': src_vx_filled, 'spacecraft_usage_p1': float(n_p1), 'spacecraft_usage_p2': float(n_p2),
             'source_switch_sustain_seconds': 0.0, 'source_switch_hold_seconds': 0.0, 'source_switch_prebuffer_seconds': 900.0,
             'density_scaling_p1': float(scale_p1), 'density_scaling_p2': float(scale_p2),
-            'temperature_fit_a': 0.0, 'temperature_fit_b0': 1.0, 'temperature_fit_b1': 0.0, 'propagation_target_x': float(target_x)
+            'temperature_fit_method': self.temperature_fit_method,
+            'temperature_fit_p1': temp_fit_p1, 'temperature_fit_p2': temp_fit_p2,
+            'propagation_target_x': float(target_x)
         }
         return (t0, times, rows, datanames, metadata)
 
@@ -740,22 +773,6 @@ class ARTEMIS(OMNI):
             metadata.update(readdata_metadata)
         
         self.data.append(key='meta', name='Metadata for ARTEMIS Solar Wind data', units='n/a', data=metadata)
-
-    def _interpolate_nans(self, arr):
-        """
-        Interpolate NaN values in an array using linear interpolation.
-
-        Args:
-            arr (numpy.ndarray): Input array with possible NaN values.
-
-        Returns:
-            numpy.ndarray: Array with NaN values interpolated.
-        """
-        arr = numpy.array(arr)
-        nans = numpy.isnan(arr)
-        if numpy.any(nans):
-            arr[nans] = numpy.interp(numpy.flatnonzero(nans), numpy.flatnonzero(~nans), arr[~nans])
-        return arr
 
     def _storeDataDict(self, dates, dataArray, hasBeenInterpolated):
         """
@@ -825,45 +842,3 @@ class ARTEMIS(OMNI):
         self.data.append('zBS', 'BowShockZ (gsm)', r'$\mathrm{RE}$', dataArray[:,15])
         self.data.append('iszBSInterped', 'Is index i of N interpolated from bad data?', r'$\mathrm{boolean}$', hasBeenInterpolated[:,14]) 
     
-    def _deltaSeconds(self, t1, startDate):
-        """
-        Returns the total number of seconds elapsed between t1 and startDate,
-        including fractional seconds.
-
-        Args:
-            t1 (datetime): The end date and time.
-            startDate (datetime): The start date and time.
-
-        Returns:
-            float: The total number of seconds elapsed.
-        """
-        diff = t1 - startDate
-        return diff.total_seconds()
-    
-    def despike(self, data, threshold=5, window_size=11):
-        """
-        Despike a 1D array by replacing values that deviate from the median filter by more than threshold*std.
-        
-        Parameters:
-            data (np.ndarray): Input 1D array (e.g., themis_ne).
-            threshold (float): Number of standard deviations for spike detection.
-            window_size (int): Window size for the median filter (should be odd).
-        
-        Returns:
-            np.ndarray: Despiked array.
-        """
-        data = np.array(data)
-        med = medfilt(data, kernel_size=window_size)
-        diff = np.abs(data - med)
-        std = np.nanstd(data)
-        spikes = diff > (threshold * std)
-        despiked = data.copy()
-        despiked[spikes] = med[spikes]
-        return despiked
-
-    def main():
-        import doctest
-        doctest.testmod()
-
-    if __name__ == '__main__':
-        main()

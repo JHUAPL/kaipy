@@ -392,9 +392,11 @@ def main():
         
         # Extract spacecraft source info for ARTEMIS dual-spacecraft mode
         spacecraft_source = None
+        spacecraft_names = None
         if obs in ('ARTEMIS', 'THMMS'):
             try:
                 meta = sw.data.getData('meta')
+                spacecraft_names = meta.get('spacecraft_names')
                 if 'spacecraft_source' in meta:
                     # Map spacecraft_source array to time_arr while preserving discrete IDs.
                     src_array = meta['spacecraft_source']
@@ -445,6 +447,10 @@ def main():
             except Exception as e:
                 print(f"Note: Could not extract spacecraft source info: {e}")
 
+            # THMMS always provides names via metadata; plain ARTEMIS doesn't, so default it here.
+            if spacecraft_names is None and obs == 'ARTEMIS':
+                spacecraft_names = {1: 'ARTEMIS P1', 2: 'ARTEMIS P2'}
+
         if spacecraft_source is not None:
             uniq_sc = np.unique(spacecraft_source[np.isfinite(spacecraft_source)])
             c1 = int(np.sum(spacecraft_source == 1))
@@ -453,29 +459,57 @@ def main():
             print(f"Spacecraft IDs used for plotting: {uniq_sc.tolist()} (counts: id1={c1}, id2={c2}, id0={c0})")
 
         #grab info on where data is interpolated to include on plots if wanted
-        interped = np.zeros((11,len(symh)))
-        interped[0,:] =np.interp(time_arr, time_dat, sw.data.getData('isBxInterped'))
-        interped[1,:] =np.interp(time_arr, time_dat, sw.data.getData('isByInterped'))
-        interped[2,:] =np.interp(time_arr, time_dat, sw.data.getData('isBzInterped'))
-        interped[3,:] =np.interp(time_arr, time_dat, sw.data.getData('isVxInterped'))
-        interped[4,:] =np.interp(time_arr, time_dat, sw.data.getData('isVyInterped'))
-        interped[5,:] =np.interp(time_arr, time_dat, sw.data.getData('isVzInterped'))
-        interped[6,:] =np.interp(time_arr, time_dat, sw.data.getData('isNInterped'))
+        def interpFrac(key):
+            try:
+                return np.interp(time_arr, time_dat, sw.data.getData(key))
+            except Exception:
+                return np.zeros(len(time_arr))
+
+        isBxInterp = interpFrac('isBxInterped')
+        isByInterp = interpFrac('isByInterped')
+        isBzInterp = interpFrac('isBzInterped')
+        isVxInterp = interpFrac('isVxInterped')
+        isVyInterp = interpFrac('isVyInterped')
+        isVzInterp = interpFrac('isVzInterped')
+        isNInterp  = interpFrac('isNInterped')
         try:
-            interped[7,:] =np.interp(time_arr, time_dat, sw.data.getData('isCsInterped'))
-        except:
-            interped[7,:] =np.interp(time_arr, time_dat, sw.data.getData('isTInterped'))
+            isTInterp = interpFrac('isCsInterped')
+        except Exception:
+            isTInterp = interpFrac('isTInterped')
+        isSymHInterp = interpFrac('isSymHInterped')
 
         if doBs:
-          interped[8,:]  =np.interp(time_arr, time_dat, sw.data.getData('isxBSInterped'))
-          interped[9,:]  =np.interp(time_arr, time_dat, sw.data.getData('isyBSInterped'))
-          interped[10,:] =np.interp(time_arr, time_dat, sw.data.getData('iszBSInterped'))
+            isxBSInterp = interpFrac('isxBSInterped')
+            isyBSInterp = interpFrac('isyBSInterped')
+            iszBSInterp = interpFrac('iszBSInterped')
 
-        #finding locations where any variable is interpolated
-        isInterp=np.any(interped,axis=0)
-        pltInterp = np.zeros(len(isInterp),dtype=bool)
+        # Kept for the "Interped" dataset written into bcwind.h5 below (a single any-of
+        # summary flag for downstream consumers that just want "was anything bad here").
+        interped = np.zeros((11,len(symh)))
+        interped[0,:], interped[1,:], interped[2,:] = isBxInterp, isByInterp, isBzInterp
+        interped[3,:], interped[4,:], interped[5,:] = isVxInterp, isVyInterp, isVzInterp
+        interped[6,:], interped[7,:] = isNInterp, isTInterp
+        if doBs:
+            interped[8,:], interped[9,:], interped[10,:] = isxBSInterp, isyBSInterp, iszBSInterp
+        isInterp = np.any(interped,axis=0)
+
+        # Each plot panel is shaded only by the flag(s) it actually shows -- OR only applies
+        # within a 3-component panel (B, V), and to the dynamic-pressure panel since it's
+        # derived from both density and velocity. A bad Bx sample no longer paints the
+        # (unrelated) density or SYM/H panels as "interpolated" just because some other
+        # variable was bad at that instant. No shading is passed for the bowshock panel --
+        # see the note in swQuickPlot for why (it collides with the OMNI source color there).
+        n_pts_plot = len(time_arr)
+        pltInterpN = pltInterpT = pltInterpDynP = np.zeros(n_pts_plot, dtype=bool)
+        pltInterpV = pltInterpB = pltInterpSymH = np.zeros(n_pts_plot, dtype=bool)
         if (plotInterped):
-            pltInterp = isInterp
+            pltInterpN    = isNInterp.astype(bool)
+            pltInterpT    = isTInterp.astype(bool)
+            pltInterpDynP = (isNInterp.astype(bool) | isVxInterp.astype(bool)
+                              | isVyInterp.astype(bool) | isVzInterp.astype(bool))
+            pltInterpV    = isVxInterp.astype(bool) | isVyInterp.astype(bool) | isVzInterp.astype(bool)
+            pltInterpB    = isBxInterp.astype(bool) | isByInterp.astype(bool) | isBzInterp.astype(bool)
+            pltInterpSymH = isSymHInterp.astype(bool)
 
         # calculating fast magnetosonic mach number
         mfast = np.sqrt((vx**2+vy**2+vz**2)/(cs**2+va**2))
@@ -630,9 +664,11 @@ def main():
 
         print('Saving "%s"' % swPlotFilename)
         if doBs:
-            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,xBS,yBS,zBS,doEps=doEps,lowMachShade=pltLowMach,spacecraftShade=spacecraft_source)
+            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,swPlotFilename,xBS,yBS,zBS,doEps=doEps,lowMachShade=pltLowMach,spacecraftShade=spacecraft_source,spacecraftNames=spacecraft_names,
+                                                    interpN=pltInterpN,interpT=pltInterpT,interpDynP=pltInterpDynP,interpV=pltInterpV,interpB=pltInterpB,interpSymH=pltInterpSymH)
         else:
-            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,doEps=doEps,lowMachShade=pltLowMach,spacecraftShade=spacecraft_source)
+            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,swPlotFilename,doEps=doEps,lowMachShade=pltLowMach,spacecraftShade=spacecraft_source,
+                                                    interpN=pltInterpN,interpT=pltInterpT,interpDynP=pltInterpDynP,interpV=pltInterpV,interpB=pltInterpB,interpSymH=pltInterpSymH)
 
         print("Writing Gamera solar wind to %s"%(fOut))
         with h5py.File(fOut,'w') as hf:
