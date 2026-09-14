@@ -44,9 +44,7 @@ import h5py as h5
 import tqdm
 from alive_progress import alive_it
 from multiprocessing import Pool
-import multiprocessing.pool as mpp
-from psutil import cpu_count
-import concurrent.futures
+import multiprocessing
 
 # Import project-specific modules.
 import kaipy.cdaweb_utils as cdaweb_utils
@@ -55,6 +53,7 @@ import kaipy.kaiTools as ktools
 import kaipy.remix.remix as remix
 import kaipy.kaiViz as kv
 import kaipy.kdefs as kd
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus, imap_unordered_with_timeout
 
 
 # Program constants and defaults
@@ -155,42 +154,6 @@ def create_command_line_parser():
     )
     return parser
 
-#def istarmap(self, func, iterable, chunksize=1):
-#    """starmap-version of imap
-#    """
-#    self._check_running()
-#    if chunksize < 1:
-#        raise ValueError(
-#            "Chunksize must be 1+, not {0:n}".format(
-#                chunksize))
-#
-#   task_batches = mpp.Pool._get_tasks(func, iterable, chunksize)
-#    result = mpp.IMapIterator(self)
-#    self._taskqueue.put(
-#        (
-#            self._guarded_task_generation(result._job,
-#                                          mpp.starmapstar,
-#                                          task_batches),
-#            result._set_length
-#        ))
-#    return (item for chunk in result for item in chunk)
-
-def istarmap(pool, func, iterable, chunksize=1):
-    """starmap-version of imap for multiprocessing.Pool"""
-    if chunksize < 1:
-        raise ValueError(
-            "Chunksize must be 1+, not {0:n}".format(chunksize))
-    task_batches = mpp.Pool._get_tasks(func, iterable, chunksize)
-    result = mpp.IMapIterator(pool)
-    pool._taskqueue.put(
-        (
-            pool._guarded_task_generation(result._job,
-                                        mpp.starmapstar,
-                                        task_batches),
-            result._set_length
-        ))
-    return (item for chunk in result for item in chunk)
-
 def makePlot(i, remixFile, nStp, args, varDict):
     #i, remixFile, nStp, args, varDict = args_tuple
     debug = args.debug
@@ -238,10 +201,7 @@ def makePlot(i, remixFile, nStp, args, varDict):
 
 
     # Read the data into the remix object.
-    if precip:
-        ion = remix.remix(remixFile, nStp, sliced='precip')
-    else:
-        ion = remix.remix(remixFile, nStp, sliced='pot')
+    ion = remix.remix(remixFile, nStp)
     if debug:
         print("ion = %s" % ion)
 
@@ -490,26 +450,31 @@ def main():
             # Make list of parallel arguments
 
             ag = [(i, remixFile, nStp, args, varDict) for i, nStp in enumerate(sIds)]
-            ncpus = min(int(ncpus), cpu_count(logical=False) )
+            # Cap at what this job's CPU affinity mask actually allows (the
+            # real allocation on whatever node it landed on -- see
+            # allocated_cpu_count's docstring), then further cap by
+            # estimated available memory.
+            ncpus = min(int(ncpus), allocated_cpu_count())
+            ncpus = estimate_safe_ncpus(ncpus, remixFile)
             print('Doing multithreading on', ncpus, 'threads')
-            #with concurrent.futures.ProcessPoolExecutor(max_workers=ncpus) as executor:
-            #    futures = [executor.submit(makePlot, *args_tuple) for args_tuple in ag]
-            #    for _ in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
-            #        #f.result()
-            #        pass
             with Pool(processes=ncpus, maxtasksperchild=1) as pool:
-            #    pool.starmap(makePlot, tqdm.tqdm(ag, total=len(ag)))
-            #    list(tqdm.tqdm(pool.starmap(makePlot, ag), total=len(ag)))
-            #    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag), total=len(ag)):
-            #        f  # or handle result if needed
                 try:
-                    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag, chunksize=1), total=len(ag)):
+                    for f in tqdm.tqdm(imap_unordered_with_timeout(pool, makePlot_wrapper, ag), total=len(ag)):
                         f  # No need for f.result(), just iterate to trigger exceptions
                 except KeyboardInterrupt:
                     print("Interrupted by user. Terminating worker pool...")
                     pool.terminate()
                     pool.join()
                     return
+                except multiprocessing.TimeoutError:
+                    print(
+                        "A worker did not return a result in time -- it was likely "
+                        "killed (e.g. out of memory) partway through a frame. Try "
+                        "again with a lower -ncpus. Terminating worker pool..."
+                    )
+                    pool.terminate()
+                    pool.join()
+                    raise
                 except RuntimeError as e:
                     # Python 3.12 can raise this while unwinding
                     # multiprocessing iterator state during Ctrl-C.
@@ -527,11 +492,6 @@ def main():
                     pool.terminate()
                     pool.join()
                     raise  # Optionally re-raise to stop the script
-            #with Pool(processes=ncpus) as pool:
-            #    iterable = [(i, 'x') for i in range(10)]
-            #    for f in tqdm.tqdm(istarmap(pool,makePlot, ag),
-            #                    total=len(ag)):
-            #        f.result()
 
             print("Done making all the images. Go to mixVid folder")
 

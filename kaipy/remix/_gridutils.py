@@ -14,6 +14,8 @@ written against one hemisphere's worth of data can be shared between the
 old and new readers.
 """
 
+import warnings
+
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -103,6 +105,125 @@ def split_hemisphere(arr, hemisphere, theta_axis):
 		return np.flip(arr[tuple(south_idx)], axis=theta_axis)
 	else:
 		raise ValueError("hemisphere must be 'NORTH' or 'SOUTH', got %r" % hemisphere)
+
+
+def polar_efield(Psi, r, phi, theta_axis, phi_axis, ri, context=''):
+	r"""
+	Compute the electric field (E = -grad Psi) on a collocated polar grid
+	(kaipy.remix.dk/kaipy.remix.volt's grid, where field values are defined
+	at the same points as the grid coordinates), for a single hemisphere
+	ordered pole (index 0 along `theta_axis`) to equator, matching
+	split_hemisphere's convention.
+
+	At the pole, every grid point along `phi_axis` maps to the same
+	physical location (the grid's X, Y both vanish there), so the azimuthal
+	angle `phi` computed there by arctan2 is undefined (and generally comes
+	out non-monotonic / repeated), which would otherwise make a plain
+	finite-difference dPsi/dphi both noisy (divide-by-zero) and wrong
+	(differencing through a degenerate coordinate) right at the pole. Some
+	grids repeat the pole across more than one leading ring (all at
+	colatitude ~0 -- the same idea as close_phi_loop's azimuthal duplicate,
+	but along the colatitude axis), so this is not assumed to be exactly
+	one ring: however many leading rings (starting at index 0) are all at
+	the same colatitude are treated together as "the pole".
+
+	This mirrors the pole fix-up in kaipy.remix.remix.remix.efield's
+	corner-grid version: the poleward radial derivative uses the pole
+	ring's mean potential (single-valued, as it physically must be at a
+	point), differenced against the first ring that is actually away from
+	the pole; the azimuthal component -- which has no preferred direction
+	at the pole -- is set to zero there, rather than differencing through
+	the degenerate coordinate.
+
+	Args:
+		Psi (ndarray): Potential, same shape as `r`/`phi`.
+		r (ndarray): Normalized radius (sin of colatitude).
+		phi (ndarray): Azimuthal angle in radians.
+		theta_axis (int): Axis along which colatitude increases from the
+			pole (index 0) to the equator.
+		phi_axis (int): Axis along which the azimuthal angle varies.
+		ri (float): Ionosphere radius in meters.
+		context (str): Optional text (e.g. "dk Step#12 NORTH") included in
+			the degenerate-grid warning below, to help identify which
+			Step/hemisphere triggered it.
+
+	Returns:
+		(etheta, ephi): E-field components, same shape as `Psi`.
+	"""
+	theta_colat = np.arcsin(np.clip(r, -1., 1.))
+
+	with np.errstate(divide='ignore', invalid='ignore'):
+		dPsi_dtheta = np.gradient(Psi, axis=theta_axis) / np.gradient(theta_colat, axis=theta_axis)
+		dPsi_dphi = np.gradient(Psi, axis=phi_axis) / np.gradient(phi, axis=phi_axis)
+
+	def _ring(idx):
+		"""Index at a fixed position along theta_axis (all of phi_axis)."""
+		sl = [slice(None)] * Psi.ndim
+		sl[theta_axis] = idx
+		return tuple(sl)
+
+	def _column(idx):
+		"""Index at a fixed position along phi_axis (all of theta_axis)."""
+		sl = [slice(None)] * Psi.ndim
+		sl[phi_axis] = idx
+		return tuple(sl)
+
+	n_theta = Psi.shape[theta_axis]
+	pole_colat = theta_colat[_ring(0)]
+	n_pole_rings = 1
+	while n_pole_rings < n_theta and np.allclose(theta_colat[_ring(n_pole_rings)], pole_colat):
+		n_pole_rings += 1
+	if n_pole_rings >= n_theta:
+		# Degenerate grid (every ring at the same colatitude -- e.g. a
+		# placeholder/all-zero Step), OR theta_axis/phi_axis are swapped
+		# relative to how this file's grid is actually laid out (in which
+		# case "ring 0" is not really the pole and this comparison is
+		# meaningless). There is no meaningful gradient to take either way;
+		# return zero rather than raising, so one bad Step doesn't abort an
+		# entire multi-step video render.
+		#
+		# within_ring_std (spread across phi_axis at one fixed theta_axis
+		# index) should be ~0 for a true pole ring; within_column_std
+		# (spread across theta_axis at one fixed phi_axis index) should be
+		# large (comparable to the whole array's std) if theta_axis really
+		# captures the pole-to-equator sweep. If that's reversed --
+		# within_ring_std is large and within_column_std is small --
+		# theta_axis/phi_axis are swapped for this file's actual layout.
+		warnings.warn(
+			"polar_efield%s: every ring is at the same colatitude (degenerate grid); "
+			"returning zero E-field. r: min=%.6g max=%.6g mean=%.6g std=%.3g | "
+			"colat: min=%.6g max=%.6g | shape=%s theta_axis=%d phi_axis=%d | "
+			"within_ring_std(phi @ theta_axis=0)=%.3g within_column_std(theta @ phi_axis=0)=%.3g" % (
+				(' [' + context + ']') if context else '',
+				r.min(), r.max(), r.mean(), r.std(),
+				theta_colat.min(), theta_colat.max(),
+				Psi.shape, theta_axis, phi_axis,
+				theta_colat[_ring(0)].std(), theta_colat[_column(0)].std(),
+			),
+			RuntimeWarning,
+		)
+		zeros = np.zeros_like(Psi, dtype=float)
+		return zeros, zeros.copy()
+
+	pole = _ring(slice(0, n_pole_rings))
+	ref = _ring(n_pole_rings)
+
+	psi_pole_mean = Psi[_ring(0)].mean()
+	dtheta_ref = theta_colat[ref] - pole_colat
+	dPsi_dtheta_ref = (Psi[ref] - psi_pole_mean) / dtheta_ref
+	# Every degenerate leading ring represents the same physical point, so
+	# they all get the same (broadcast) poleward derivative.
+	dPsi_dtheta[pole] = np.broadcast_to(
+		np.expand_dims(dPsi_dtheta_ref, axis=theta_axis), dPsi_dtheta[pole].shape
+	)
+	dPsi_dphi[pole] = 0.
+
+	etheta = dPsi_dtheta / ri
+	with np.errstate(divide='ignore', invalid='ignore'):
+		ephi = dPsi_dphi / (ri * np.sin(theta_colat))
+	ephi[pole] = 0.  # removes the pole's 0/0 (sin(colat)=0 there too)
+
+	return (-etheta, -ephi)
 
 
 def close_phi_loop(arr, axis):

@@ -94,30 +94,93 @@ class THMMS(ARTEMIS):
                  mms_enable_pass_fraction_gate=True,
                  mms_pass_fraction_window_sec=1800.0, mms_min_pass_fraction=0.6,
                  # MMS per-data-class gap-bridging tolerance (bridge small gaps, don't switch)
-                 mms_max_gap_sec_b=300.0, mms_max_gap_sec_v=300.0,
-                 mms_max_gap_sec_n=300.0, mms_max_gap_sec_t=300.0,
+                 mms_max_gap_sec_b=600.0, mms_max_gap_sec_v=600.0,
+                 mms_max_gap_sec_n=600.0, mms_max_gap_sec_t=600.0,
                  # MMS: for a rejected run wider than mms_reject_run_sec, exclude it from
                  # bridging entirely (falls straight through to ARTEMIS/OMNI) instead of
                  # partially bridging its two edges the way mms_max_gap_sec_* alone would --
                  # see __wide_gap_mask. Independent of mms_max_gap_sec_*, which still governs
                  # ordinary short/benign gaps.
-                 mms_enable_full_reject_gap=True, mms_reject_run_sec=600.0,
+                 mms_enable_full_reject_gap=True, mms_reject_run_sec=300.0,
                  # MMS ion/electron density sub-priority (electrons primary)
-                 mms_ion_ne_ni_threshold=2.0, mms_ion_min_valid_sec=300.0,
-                 mms_ion_pre_buffer_sec=120.0, mms_ion_dip_tolerance_sec=300.0,
-                 mms_des_error_flag_max=16, mms_dis_error_flag_max=100,
+                 mms_ion_ne_ni_threshold=1.5, mms_ion_min_valid_sec=600.0,
+                 mms_ion_pre_buffer_sec=120.0, mms_ion_dip_tolerance_sec=600.0,
+                 mms_des_error_flag_max=0, mms_dis_error_flag_max=100,
+                 # mms_max_gap_sec_n (used to bridge mms_ni's *value* across brief benign gaps)
+                 # is far too generous a tolerance to also gate whether a stretch of ion data is
+                 # trustworthy ENOUGH to justify switching to it in the first place -- e.g. if
+                 # only ~2% of raw DIS samples in a window pass mms_dis_error_flag_max (a real
+                 # case: DIS flagged "high sonic Mach number" on 98% of samples for two straight
+                 # hours), those surviving samples are typically still close enough together
+                 # that mms_max_gap_sec_n's bridging interpolates a "finite" mms_ni value
+                 # everywhere anyway, silently erasing the rejection before __select_mms_density
+                 # ever sees it -- the same category of bug as the jump/pass-fraction gates
+                 # (a bridging tolerance meant for brief benign gaps defeats a gate meant to
+                 # catch something sustained). mms_ion_raw_valid_gap_sec is a separate, much
+                 # tighter tolerance used only to decide whether a genuinely fresh (unbridged)
+                 # raw DIS sample exists near a given point, and that raw-freshness check (not
+                 # mms_ni's bridged finiteness) is what actually gates the ne/ni ratio and
+                 # sustained-switch detection -- mms_max_gap_sec_n still governs the VALUE once
+                 # a switch is already legitimately established.
+                 mms_ion_raw_valid_gap_sec=15.0,
                  # ARTEMIS tier: tolerance for regridding its (irregular) native timeline
                  art_regrid_gap_sec=30.0,
-                 # ARTEMIS tier: which value populates its 'Temperature'/'Temperature_Instrument'
-                 # columns before the MMS/OMNI merge -- see ARTEMIS.__init__'s temperature_source.
-                 # Options are 'omni', 'instrument'
-                 temperature_source='instrument',
+                 # Which value THMMS's own outer tier-priority merge uses for 'Temperature':
+                 # 'omni': raw OMNI T for the entire run (bypasses tiering with ARTEMIS/MMS
+                 # entirely -- see __merge). 'instrument': MMS(DES electron) > ARTEMIS(calibrated
+                 # instrument) > OMNI(floor), tiered like B/V/n. 'artemis': ARTEMIS(calibrated
+                 # instrument) > OMNI(floor), same as 'instrument' but with MMS excluded --
+                 # MMS's DES-derived electron temperature is NOT a reliable solar-wind boundary
+                 # value (FPI-DES truncates the ~10 eV solar-wind electron core at spacecraft
+                 # potential, biasing the moment temperature up by 1-2 orders of magnitude in
+                 # tenuous solar wind -- readings of several MK are this artifact, not real
+                 # electron heating; see Rice et al. 2021, JGR 126, e2021JA029784), so this is
+                 # the recommended option for anything downstream that actually uses Temperature.
+                 # 'instrument'/'omni' also still separately select what value populates
+                 # ARTEMIS's OWN 'Temperature'/'Temperature_Instrument' columns before this outer
+                 # merge -- see ARTEMIS.__init__'s temperature_source ('artemis' maps to the same
+                 # ARTEMIS-internal choice as 'instrument').
+                 temperature_source='artemis',
                  # ARTEMIS tier: how the raw instrument temperature is calibrated against OMNI
                  # before it's used -- see ARTEMIS.__init__'s temperature_fit_method.
                  # 'linear': per-probe T_omni ~= a + b*T_instrument.
                  # 'velocity': Artemyev et al. (2018) T_omni ~= a*W + (b0+b1*W)*T_instrument,
                  # W = (|v_instrument|/400 km/s)^2.
                  temperature_fit_method='velocity',
+                 # ARTEMIS tier: only affects temperature_fit_method='velocity' -- see
+                 # ARTEMIS.__init__'s temperature_fit_robust. A handful of genuinely very fast
+                 # (quality-passing) velocity samples give W values many times the typical
+                 # magnitude, which are large-leverage points in the fit's design matrix and can
+                 # drag the fitted coefficients for the ENTIRE probe/window (e.g. a fast
+                 # shock/CME-front cluster early in the window corrupting the calibrated
+                 # temperature everywhere else in that window). Default False (plain OLS,
+                 # unchanged behavior); True fits with Huber-loss IRLS instead.
+                 temperature_fit_robust=True,
+                 # ARTEMIS tier: which propagated reference the per-probe calibration fit trains
+                 # against -- see ARTEMIS.__init__'s temperature_fit_target. 'wind' (default
+                 # here) fetches WI_H1_SWE's proton thermal speed (converted to temperature),
+                 # filtered to fit_flag in {10, 11} (empirically the only values not concentrated
+                 # on spurious alpha-contingency-driven spikes -- see fit_flag's docstring in
+                 # ARTEMIS.py), and propagates it from WIND's own measured position -- bypassing
+                 # OMNI's real-time T, which can carry substantial gaps (its own 9999999 K fill
+                 # value) during exactly the dynamic events (shocks, CMEs) where the calibration
+                 # target matters most. Validated against a real shock event: this recovers the
+                 # true multi-MK proton heating (confirmed by WIND's own V/Np jumping in step)
+                 # that an OMNI-calibrated fit missed entirely, staying flat throughout. 'omni'
+                 # reverts to OMNI_HRO_1MIN's own T.
+                 temperature_fit_target='wind',
+                 # ARTEMIS tier: cross-check each probe's Vx against OMNI's own -- see
+                 # ARTEMIS.__init__'s omni_velocity_consistency_check. Default False; deliberately
+                 # narrow (only invalidates a probe at the specific instants it disagrees with
+                 # OMNI by more than omni_velocity_max_deviation_kms, not for its whole session).
+                 omni_velocity_consistency_check=False, omni_velocity_max_deviation_kms=200.0,
+                 # ARTEMIS tier: internal (no OMNI/WIND dependency) P1-vs-P2 mutual-consistency
+                 # check -- see ARTEMIS.__init__'s p1p2_disagreement_check. Default True: where
+                 # P1 and P2 are both otherwise valid but sustainedly disagree on Vx, prefer P2
+                 # (confirmed chronically cleaner) instead of deferring purely to the geometric
+                 # r_perp_sse score.
+                 p1p2_disagreement_check=True, p1p2_disagreement_max_kms=150.0,
+                 p1p2_disagreement_min_sustained_sec=600.0,
                  # ARTEMIS tier: what Vx drives each P1/P2 sample's ballistic propagation delay
                  # -- see ARTEMIS.__init__'s propagation_velocity_mode. 'instantaneous' (default)
                  # uses each sample's own Vx (can stagger the shifted timeline unevenly when Vx
@@ -191,12 +254,36 @@ class THMMS(ARTEMIS):
                 mms_enable_pass_fraction_gate. Default 1800.0 (30 min).
             mms_min_pass_fraction (float): Minimum raw pass fraction required within that
                 window. Default 0.6.
-            temperature_source (str): Which value populates the ARTEMIS tier's 'Temperature'
-                column (before the MMS/OMNI merge) -- 'omni' (default) or 'instrument'. See
-                ARTEMIS.__init__. The other value is always still available in
-                'Temperature_Instrument'.
+            temperature_source (str): Which value THMMS's own outer merge uses for the final
+                'Temperature' column -- 'omni', 'instrument' (default), or 'artemis'. 'omni'
+                uses raw OMNI T for the whole run with no tiering. 'instrument' tiers
+                MMS(DES electron) > ARTEMIS(calibrated instrument) > OMNI(floor). 'artemis' is
+                the same tiering with MMS excluded -- recommended, since MMS's DES-derived
+                electron temperature runs 1-2 orders of magnitude too hot in tenuous solar wind
+                (FPI-DES core truncation at spacecraft potential, not real heating; Rice et al.
+                2021). Independently of this outer choice, 'omni'/'instrument' (and 'artemis',
+                which maps to 'instrument' here) also select what value populates ARTEMIS's own
+                'Temperature' column before this merge -- see ARTEMIS.__init__. The other raw
+                value is always still available in 'Temperature_Instrument'.
             temperature_fit_method (str): How the ARTEMIS tier's raw instrument temperature is
                 calibrated against OMNI -- 'linear' (default) or 'velocity'. See
+                ARTEMIS.__init__.
+            temperature_fit_robust (bool): Default False. Only affects
+                temperature_fit_method='velocity' -- fits with Huber-loss IRLS instead of plain
+                OLS, so a few high-leverage fast-velocity samples can't drag the fitted
+                calibration coefficients for the whole probe/window. See ARTEMIS.__init__'s
+                temperature_fit_robust.
+            temperature_fit_target (str): Default 'wind' -- calibrates the fit against WIND H1
+                SWE proton thermal speed (quality-filtered to fit_flag in {10, 11}) instead of
+                OMNI's own T, which can be substantially gap-filled during shocks/CMEs. 'omni'
+                reverts to the OMNI-only behavior. See ARTEMIS.__init__'s temperature_fit_target.
+            p1p2_disagreement_check (bool): Default True. Internal (no OMNI/WIND dependency)
+                P1-vs-P2 mutual-consistency check -- where both probes are otherwise valid but
+                sustainedly disagree on Vx by more than p1p2_disagreement_max_kms for at least
+                p1p2_disagreement_min_sustained_sec, prefer P2 instead of the geometric
+                r_perp_sse score. See ARTEMIS.__init__'s p1p2_disagreement_check.
+            p1p2_disagreement_max_kms (float): Default 150.0. See ARTEMIS.__init__.
+            p1p2_disagreement_min_sustained_sec (float): Default 600.0 (10 min). See
                 ARTEMIS.__init__.
             art_propagation_velocity_mode (str): What Vx drives each ARTEMIS P1/P2 sample's
                 ballistic propagation delay -- 'instantaneous' (default), 'bulk', or 'sliding'.
@@ -290,14 +377,33 @@ class THMMS(ARTEMIS):
         self.mms_ion_dip_tolerance_sec = mms_ion_dip_tolerance_sec
         self.mms_des_error_flag_max = mms_des_error_flag_max
         self.mms_dis_error_flag_max = mms_dis_error_flag_max
+        self.mms_ion_raw_valid_gap_sec = mms_ion_raw_valid_gap_sec
 
         self.art_regrid_gap_sec = art_regrid_gap_sec
-        if temperature_source not in ('omni', 'instrument'):
-            raise ValueError(f"temperature_source must be 'omni' or 'instrument', got {temperature_source!r}")
-        self.temperature_source = temperature_source
+        if temperature_source not in ('omni', 'instrument', 'artemis'):
+            raise ValueError(
+                f"temperature_source must be 'omni', 'instrument', or 'artemis', got {temperature_source!r}"
+            )
+        # THMMS's own outer tier-priority merge (see __merge) reads the original value, kept
+        # here; ARTEMIS.__readData (inherited -- THMMS never calls ARTEMIS.__init__, so it reads
+        # self.temperature_source directly) only understands 'omni'/'instrument', so translate
+        # 'artemis' to 'instrument' before it's set -- 'artemis' still wants ARTEMIS's own
+        # column to be the calibrated instrument value, it only additionally excludes MMS from
+        # the outer merge.
+        self.temperature_tier = temperature_source
+        self.temperature_source = 'instrument' if temperature_source == 'artemis' else temperature_source
         if temperature_fit_method not in ('linear', 'velocity'):
             raise ValueError(f"temperature_fit_method must be 'linear' or 'velocity', got {temperature_fit_method!r}")
         self.temperature_fit_method = temperature_fit_method
+        self.temperature_fit_robust = temperature_fit_robust
+        if temperature_fit_target not in ('omni', 'wind'):
+            raise ValueError(f"temperature_fit_target must be 'omni' or 'wind', got {temperature_fit_target!r}")
+        self.temperature_fit_target = temperature_fit_target
+        self.omni_velocity_consistency_check = omni_velocity_consistency_check
+        self.omni_velocity_max_deviation_kms = omni_velocity_max_deviation_kms
+        self.p1p2_disagreement_check = p1p2_disagreement_check
+        self.p1p2_disagreement_max_kms = p1p2_disagreement_max_kms
+        self.p1p2_disagreement_min_sustained_sec = p1p2_disagreement_min_sustained_sec
         if art_propagation_velocity_mode not in ('instantaneous', 'bulk', 'sliding'):
             raise ValueError(
                 f"art_propagation_velocity_mode must be 'instantaneous', 'bulk', or 'sliding', "
@@ -931,11 +1037,19 @@ class THMMS(ARTEMIS):
     # MMS ion/electron density sub-priority
     # ------------------------------------------------------------------
 
-    def __select_mms_density(self, times, ne, ni):
+    def __select_mms_density(self, times, ne, ni, ni_raw_valid):
         """Electron density primary; substitute ion density where ne/ni is large and sustained."""
         ion_finite = numpy.isfinite(ni) & (ni > 0)
+        # ion_finite alone reflects mms_ni AFTER mms_max_gap_sec_n's generous value-bridging --
+        # a sparse handful of raw-valid DIS samples scattered through an otherwise-rejected
+        # stretch can make ion_finite True almost everywhere via interpolation. ion_finite_raw
+        # additionally requires a genuinely fresh (mms_ion_raw_valid_gap_sec) raw sample nearby,
+        # and is what actually gates whether ion is trusted ENOUGH to switch to -- see
+        # mms_ion_raw_valid_gap_sec's docstring. ion_finite (bridged) is still used below for
+        # filling brief benign gaps once a switch is already legitimately established.
+        ion_finite_raw = ion_finite & ni_raw_valid
         ne_finite = numpy.isfinite(ne)
-        ratio = numpy.where(ne_finite & ion_finite, ne / ni, numpy.nan)
+        ratio = numpy.where(ne_finite & ion_finite_raw, ne / ni, numpy.nan)
 
         # Switch to ion only where the ratio genuinely exceeds threshold. mms_ion_dip_tolerance_sec
         # bridges only sub-minute instrument noise *within* an otherwise continuous high-ratio
@@ -955,7 +1069,7 @@ class THMMS(ARTEMIS):
         # already trusted for density gap-bridging generally (mms_max_gap_sec_n), rather than
         # the tight dip tolerance meant to guard against unrelated noise spikes. A gap that
         # includes even one genuinely measured low-ratio point is not touched here.
-        ne_missing_ion_present = ~ne_finite & ion_finite
+        ne_missing_ion_present = ~ne_finite & ion_finite_raw
         ratio_high_sustained = self.__close_gaps_where(
             ratio_high_sustained, times, self.mms_max_gap_sec_n, ne_missing_ion_present
         )
@@ -1088,12 +1202,33 @@ class THMMS(ARTEMIS):
             mms_vy_des = self.__interp_finite(art_times_sec, shifted_fpi_sorted, mms['vel'][sort_fpi, 1], self.mms_max_gap_sec_v)
             mms_vz_des = self.__interp_finite(art_times_sec, shifted_fpi_sorted, mms['vel'][sort_fpi, 2], self.mms_max_gap_sec_v)
 
-            mms_ne = self.__interp_finite(art_times_sec, shifted_fpi_sorted, mms['density'][sort_fpi], self.mms_max_gap_sec_n)
-            mms_ni = self.__interp_finite(art_times_sec, shifted_dis_sorted, mms['ion_density'][sort_dis], self.mms_max_gap_sec_n) \
-                if mms['ion_density'] is not None else numpy.full(n_pts, numpy.nan)
+            density_sorted = mms['density'][sort_fpi]
+            mms_ne = self.__interp_finite(art_times_sec, shifted_fpi_sorted, density_sorted, self.mms_max_gap_sec_n)
+            # Same raw-freshness concept as mms_ni_raw_valid below, for the electron channel --
+            # needed for density_wide_reject further down (see its comment for why this exists).
+            ne_raw_valid_native = (numpy.isfinite(density_sorted) & (density_sorted > 0)).astype(int)
+            mms_ne_raw_valid = self.__nearest_categorical(
+                art_times_sec, shifted_fpi_sorted, ne_raw_valid_native, self.mms_ion_raw_valid_gap_sec
+            ).astype(bool)
+            if mms['ion_density'] is not None:
+                ion_density_sorted = mms['ion_density'][sort_dis]
+                mms_ni = self.__interp_finite(art_times_sec, shifted_dis_sorted, ion_density_sorted, self.mms_max_gap_sec_n)
+                # See mms_ion_raw_valid_gap_sec: whether a genuinely fresh (not gap-bridged) raw
+                # DIS sample exists near each grid point, independent of mms_ni's own value
+                # bridging tolerance (mms_max_gap_sec_n) -- used to gate the ion-switch decision
+                # itself in __select_mms_density, not the ion density value.
+                dis_raw_valid_native = (numpy.isfinite(ion_density_sorted) & (ion_density_sorted > 0)).astype(int)
+                mms_ni_raw_valid = self.__nearest_categorical(
+                    art_times_sec, shifted_dis_sorted, dis_raw_valid_native, self.mms_ion_raw_valid_gap_sec
+                ).astype(bool)
+            else:
+                mms_ni = numpy.full(n_pts, numpy.nan)
+                mms_ni_raw_valid = numpy.zeros(n_pts, dtype=bool)
             mms_t = self.__interp_finite(art_times_sec, shifted_fpi_sorted, mms['temp_K'][sort_fpi], self.mms_max_gap_sec_t)
 
-            mms_n_selected, use_ion_density, density_diag = self.__select_mms_density(art_times_sec, mms_ne, mms_ni)
+            mms_n_selected, use_ion_density, density_diag = self.__select_mms_density(
+                art_times_sec, mms_ne, mms_ni, mms_ni_raw_valid
+            )
 
             if self.mms_velocity_tracks_density:
                 # Velocity tracks the same density decision -- if we're reporting ion (DIS)
@@ -1187,7 +1322,26 @@ class THMMS(ARTEMIS):
             else:
                 wide_reject = numpy.zeros(n_pts, dtype=bool)
 
-            def mms_bridge(value, max_gap):
+            # Density-specific double-bridging guard. mms_n_selected already had mms_ne/mms_ni's
+            # OWN mms_max_gap_sec_n-tolerance bridging applied once (inside __select_mms_density's
+            # inputs, above); mms_bridge() below applies the SAME tolerance a second time on top
+            # of that. For a genuine raw outage wider than 2*mms_max_gap_sec_n (confirmed real
+            # case: a 32-minute DES dropout with mms_max_gap_sec_n=600s), the first pass already
+            # leaves an interior NaN run of only ~(gap - 2*max_gap_sec_n) -- here ~12 min, which
+            # is then SHORT ENOUGH for the second pass to bridge entirely on its own, producing a
+            # value that is neither a real Ne nor Ni sample but a straight line between two
+            # already-once-extrapolated anchors. density_wide_reject is computed from genuine raw
+            # (unbridged) freshness in EITHER channel, so it catches the true total gap width
+            # once, rather than letting two independent 600s tolerances compound.
+            density_raw_available = mms_ne_raw_valid | mms_ni_raw_valid
+            density_wide_reject = self.__wide_gap_mask(density_raw_available, art_times_sec, self.mms_reject_run_sec)
+            n_density_wide = int(density_wide_reject.sum())
+            if n_density_wide > 0:
+                print(f"  density double-bridging guard: {n_density_wide} pt(s) with no genuinely "
+                      f"fresh Ne or Ni sample within {self.mms_reject_run_sec:.0f}s -- density "
+                      f"forced through to ARTEMIS/OMNI instead of being re-bridged")
+
+            def mms_bridge(value, max_gap, extra_reject=None):
                 """
                 Bridge `value` across stretches where `mms_sw_mask` is False (up to `max_gap`
                 seconds), same as before -- but also report, per point, whether the returned
@@ -1199,10 +1353,15 @@ class THMMS(ARTEMIS):
                 `wide_reject` (see mms_enable_full_reject_gap) forces NaN across the entire
                 width of any rejected run wider than mms_reject_run_sec, overriding whatever
                 partial bridge __interp_finite would otherwise fill in from each edge.
+                `extra_reject`, if given, is ANDed in on top (see density_wide_reject above --
+                a per-channel version of the same idea, for a gap this bridging call's own
+                max_gap tolerance wouldn't otherwise know is really twice as wide as it looks).
                 """
                 masked = numpy.where(mms_sw_mask, value, numpy.nan)
                 bridged = self.__interp_finite(art_times_sec, art_times_sec, masked, max_gap)
                 bridged[wide_reject] = numpy.nan
+                if extra_reject is not None:
+                    bridged[extra_reject] = numpy.nan
                 gap_filled = numpy.isnan(masked) & numpy.isfinite(bridged)
                 return bridged, gap_filled
 
@@ -1212,7 +1371,7 @@ class THMMS(ARTEMIS):
             mms_vx_f, vx_gap_filled = mms_bridge(mms_vx, self.mms_max_gap_sec_v)
             mms_vy_f, vy_gap_filled = mms_bridge(mms_vy, self.mms_max_gap_sec_v)
             mms_vz_f, vz_gap_filled = mms_bridge(mms_vz, self.mms_max_gap_sec_v)
-            mms_n_f, n_gap_filled = mms_bridge(mms_n_selected, self.mms_max_gap_sec_n)
+            mms_n_f, n_gap_filled = mms_bridge(mms_n_selected, self.mms_max_gap_sec_n, extra_reject=density_wide_reject)
             mms_t_f, t_gap_filled = mms_bridge(mms_t, self.mms_max_gap_sec_t)
 
             mms_ok_b = numpy.isfinite(mms_bx_f) & numpy.isfinite(mms_by_f) & numpy.isfinite(mms_bz_f)
@@ -1261,15 +1420,22 @@ class THMMS(ARTEMIS):
         vz, art_ok_vz, omni_ok_vz = tiered(art_grid['Vz'], omni['vz'] if omni else None, mms_vz_f, mms_ok_v)
         n, art_ok_n, omni_ok_n = tiered(art_grid['n'], omni['n'] if omni else None, mms_n_f, mms_ok_n)
 
-        # Temperature source follows self.temperature_source, same choice ARTEMIS.__readData
-        # already applied to art_grid['Temperature'] (see its 'instrument' vs 'omni' branch).
-        # 'omni': OMNI for the entire run, not tier-priority like B/V/n -- MMS/ARTEMIS would
-        # otherwise dominate the usual MMS>ARTEMIS>OMNI merge for T (98%+ of points in test
-        # runs), defeating the point of asking for OMNI. 'instrument': full MMS>ARTEMIS>OMNI(floor)
-        # tiered merge, matching B/V/n, so setting temperature_source='instrument' actually
-        # changes what ends up in the merged output instead of being silently overridden here.
-        if self.temperature_source == 'omni':
+        # Temperature source follows self.temperature_tier (the original, untranslated value --
+        # see __init__ -- self.temperature_source itself only governs what ARTEMIS.__readData
+        # already put in art_grid['Temperature']). 'omni': OMNI for the entire run, not
+        # tier-priority like B/V/n -- MMS/ARTEMIS would otherwise dominate the usual
+        # MMS>ARTEMIS>OMNI merge for T (98%+ of points in test runs), defeating the point of
+        # asking for OMNI. 'instrument': full MMS>ARTEMIS>OMNI(floor) tiered merge, matching
+        # B/V/n. 'artemis': the same ARTEMIS>OMNI(floor) tiering with MMS excluded entirely --
+        # MMS's DES-derived electron temperature is not a reliable solar-wind boundary value
+        # (see temperature_source docstring), so this is the recommended choice.
+        if self.temperature_tier == 'omni':
             temp = omni['t'] if omni is not None else numpy.full(n_pts, numpy.nan)
+        elif self.temperature_tier == 'artemis':
+            temp, art_ok_t, omni_ok_t = tiered(
+                art_grid['Temperature'], omni['t'] if omni else None,
+                numpy.full(n_pts, numpy.nan), numpy.zeros(n_pts, dtype=bool)
+            )
         else:
             temp, art_ok_t, omni_ok_t = tiered(art_grid['Temperature'], omni['t'] if omni else None, mms_t_f, mms_ok_t)
 

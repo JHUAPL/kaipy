@@ -45,6 +45,10 @@ class ARTEMIS(OMNI):
 
     def __init__(self, t0=None, t1=None, doFilter=False, sigmaVal=3.0, spacecraft=None,
                  temperature_source='omni', temperature_fit_method='linear',
+                 temperature_fit_robust=False, temperature_fit_target='omni',
+                 omni_velocity_consistency_check=False, omni_velocity_max_deviation_kms=200.0,
+                 p1p2_disagreement_check=True, p1p2_disagreement_max_kms=150.0,
+                 p1p2_disagreement_min_sustained_sec=600.0,
                  propagation_velocity_mode='bulk', propagation_smooth_window_sec=1800.0):
         """
         Initialize the ARTEMIS class.
@@ -69,7 +73,85 @@ class ARTEMIS(OMNI):
                     known velocity-dependent overestimate of solar wind ion temperature (poor
                     angular resolution outside its ~400 km/s nominal solar wind beam energy):
                     T_omni ~= a*W + (b0 + b1*W)*T_instrument, W = (|v_instrument|/400 km/s)^2,
-                    fit per probe via ordinary least squares on [W, T_instrument, W*T_instrument].
+                    fit per probe via ordinary least squares on [W, T_instrument, W*T_instrument]
+                    (or Huber-weighted IRLS if temperature_fit_robust=True).
+            temperature_fit_robust (bool, optional): Default False (plain ordinary least
+                squares, unchanged behavior). Only affects temperature_fit_method='velocity':
+                a handful of genuinely very fast (but not otherwise invalid -- quality-passing,
+                radial, sunward) velocity samples give W=(v/400)^2 values many times the
+                typical magnitude, which are large-leverage points in the unweighted [W,
+                T_instrument, W*T_instrument] design matrix and can measurably drag the fitted
+                (a, b0, b1) for the ENTIRE probe/window -- e.g. a fast shock/CME-front cluster
+                early in the window corrupting the calibrated temperature everywhere else in
+                that same window, not just at the fast points. When True, fits with iteratively
+                reweighted least squares (Huber loss) instead, which down-weights
+                large-residual points after an initial OLS pass rather than letting them
+                dominate the fit outright, while still returning a calibration that's applied
+                to every point (fast ones included). Caveat confirmed against WIND H1 SWE
+                ground truth: IRLS cannot distinguish a genuine large excursion (e.g. a real
+                shock-heating spike) from a bad leverage point -- both look like high-residual
+                outliers to the M-estimator, so a robust fit can end up flattening a real event
+                right along with suppressing the leverage artifact it was meant to fix. There
+                is no free lunch here; if a window contains both a known-bad leverage cluster
+                and a genuine large temperature excursion, consider fitting each separately
+                rather than relying on one robust pass to handle both.
+            temperature_fit_target (str, optional): Default 'omni' (unchanged behavior) --
+                which propagated reference the per-probe calibration fit
+                (temperature_fit_method) trains against. 'omni' uses OMNI_HRO_1MIN's own T,
+                propagated from BSN_x to target_x exactly as before. 'wind' instead fetches
+                WI_H1_SWE's Proton_W_nonlin (proton thermal speed, km/s), converts it to a
+                temperature via the most-probable-speed convention T = w^2*m_p/(2k), and
+                propagates it from WIND's own measured position (xgse) to target_x using
+                WIND's own Proton_VX_nonlin -- bypassing OMNI's real-time T entirely, which can
+                carry substantial gaps (its own bad-data fill value, 9999999 K) during exactly
+                the kind of dynamic events (shocks, CMEs) where an accurate calibration target
+                matters most. Only changes what the FIT is calibrated against; 'Temperature'
+                output when temperature_source='omni' still uses OMNI's own T unchanged.
+            omni_velocity_consistency_check (bool, optional): Default False (unchanged
+                behavior). When True, additionally requires |Vx_probe - Vx_omni| <=
+                omni_velocity_max_deviation_kms (OMNI's Vx propagated to target_x, same
+                reference plane) for a probe to count as valid at all, on top of the existing
+                p1_valid/p2_valid criteria. Confirmed against a real event: a probe's own
+                quality flags (e.g. THEMIS ESA's "electron density > 2x ion density, possible
+                photoelectron effect") and spacecraft potential do NOT reliably discriminate a
+                genuinely biased velocity reading from a fine one -- both the flag and elevated
+                potential can be present continuously regardless of whether the derived bulk
+                velocity is actually wrong, and the OTHER probe can show an even higher
+                potential while remaining accurate. A photoelectron-contaminated velocity
+                moment is systematically biased LOW (photoelectrons are ~stationary in the
+                spacecraft frame, diluting the density-weighted bulk velocity), which is exactly
+                what an independent cross-check against OMNI catches directly, without needing
+                to find an instrument-side threshold that isn't actually there. Deliberately
+                narrow in scope -- a probe only loses validity at the specific instants it
+                disagrees with OMNI, not for its whole quality-flagged duration, so it remains
+                fully available (and can still be geometrically preferred) everywhere else,
+                including other windows where it's the only or clearly better probe.
+            omni_velocity_max_deviation_kms (float, optional): Default 200.0. Tolerance for
+                omni_velocity_consistency_check. A point where OMNI's own propagated Vx is
+                itself unavailable is never penalized (treated as unverifiable, not invalid).
+            p1p2_disagreement_check (bool, optional): Default True. Internal (no OMNI/WIND
+                dependency) counterpart to omni_velocity_consistency_check: wherever P1 and P2
+                are both otherwise valid but their Vx sustainedly disagree by more than
+                p1p2_disagreement_max_kms for at least p1p2_disagreement_min_sustained_sec, P2
+                is preferred regardless of the geometric score (r_perp_sse etc.) that otherwise
+                decides between them. Rationale confirmed against a real event: P1 read Vx
+                ~40% too low for 90+ minutes (photoelectron contamination diluting the
+                density-weighted bulk velocity) while P2 stayed accurate; per-sample quality
+                flag and spacecraft potential were checked and do NOT reliably separate P1's
+                good periods from its bad ones (both are present continuously regardless of
+                whether the velocity is actually biased), so this doesn't try to threshold on
+                either. The sustained-duration requirement exists so a real, brief local
+                structure passing one probe before the other (legitimate physical
+                disagreement, not an instrument fault) isn't mistaken for contamination. P2 is
+                the fallback choice, not P1, because the same investigation found P2 routinely
+                achieves a genuinely clean (quality flag 0, Ne/Ni < 2) density reading in
+                windows where P1 never did.
+            p1p2_disagreement_max_kms (float, optional): Default 150.0. Vx deviation threshold
+                for p1p2_disagreement_check.
+            p1p2_disagreement_min_sustained_sec (float, optional): Default 600.0 (10 min).
+                Minimum duration a P1/P2 Vx disagreement must persist before it's treated as an
+                instrument issue (favoring P2) rather than transient real structure, for
+                p1p2_disagreement_check.
             propagation_velocity_mode (str, optional): What Vx drives each probe's per-sample
                 ballistic propagation delay ((target_x - x)*RE_km/vx) to target_x -- 'instantaneous'
                 (default) uses that exact sample's own interpolated Vx, which can stagger the
@@ -92,6 +174,15 @@ class ARTEMIS(OMNI):
         if temperature_fit_method not in ('linear', 'velocity'):
             raise ValueError(f"temperature_fit_method must be 'linear' or 'velocity', got {temperature_fit_method!r}")
         self.temperature_fit_method = temperature_fit_method
+        self.temperature_fit_robust = temperature_fit_robust
+        if temperature_fit_target not in ('omni', 'wind'):
+            raise ValueError(f"temperature_fit_target must be 'omni' or 'wind', got {temperature_fit_target!r}")
+        self.temperature_fit_target = temperature_fit_target
+        self.omni_velocity_consistency_check = omni_velocity_consistency_check
+        self.omni_velocity_max_deviation_kms = omni_velocity_max_deviation_kms
+        self.p1p2_disagreement_check = p1p2_disagreement_check
+        self.p1p2_disagreement_max_kms = p1p2_disagreement_max_kms
+        self.p1p2_disagreement_min_sustained_sec = p1p2_disagreement_min_sustained_sec
         if propagation_velocity_mode not in ('instantaneous', 'bulk', 'sliding'):
             raise ValueError(
                 f"propagation_velocity_mode must be 'instantaneous', 'bulk', or 'sliding', "
@@ -428,7 +519,10 @@ class ARTEMIS(OMNI):
         # Ensure we have continuous, non-NaN arrays for the shift math
         vx_omni_clean = clean_omni_series(fOMNI['Vx'], 2000.0)
         bsn_x_clean = clean_omni_series(fOMNI['BSN_x'], 300.0)
-        
+        # Keep the real (NaN-preserving) values before the delay-math fill below overwrites
+        # gaps with a placeholder -- needed for the actual OMNI-Vx cross-check grid further down.
+        vx_omni_raw = vx_omni_clean.copy()
+
         vx_omni_clean[numpy.isnan(vx_omni_clean)] = -400.0
         bsn_x_clean[numpy.isnan(bsn_x_clean)] = 12.0
         
@@ -451,6 +545,66 @@ class ARTEMIS(OMNI):
         # each series at its own native (unshifted) clock.
         oden_sorted = oden[sort_idx]
         n_omni_merged = interp_finite(common_times, t_omni_shifted_sorted, oden_sorted, max_gap_seconds=numpy.inf)
+
+        # OMNI Vx, gridded the same way -- used only as an independent cross-check reference
+        # for omni_velocity_consistency_check below, never as a value that itself gets reported.
+        vx_omni_raw_sorted = vx_omni_raw[sort_idx]
+        vx_omni_merged = interp_finite(common_times, t_omni_shifted_sorted, vx_omni_raw_sorted, max_gap_seconds=numpy.inf)
+
+        # ===== OPTIONAL: WIND H1 SWE AS THE TEMPERATURE-FIT CALIBRATION TARGET =====
+        # See temperature_fit_target docstring -- only replaces what the per-probe fit trains
+        # against, not te_omni_merged itself (still used verbatim wherever temperature_source
+        # =='omni' or elsewhere in this method).
+        if self.temperature_fit_target == 'wind':
+            try:
+                print("Fetching WIND H1 SWE proton thermal speed as temperature-fit calibration target...")
+                status, fWind = self.__cdas_get_data(
+                    cdas, 'WI_H1_SWE',
+                    ['Proton_W_nonlin', 'Proton_VX_nonlin', 'xgse', 'fit_flag'], t0r, t1r
+                )
+                wind_time_delta = numpy.array([(dt - t0).total_seconds() for dt in fWind['Epoch']])
+                wind_w = clean_omni_series(numpy.array(fWind['Proton_W_nonlin'], dtype=float), 600.0)
+                wind_vx = clean_omni_series(numpy.array(fWind['Proton_VX_nonlin'], dtype=float), 2000.0)
+                wind_x = clean_omni_series(numpy.array(fWind['xgse'], dtype=float), 300.0)
+
+                # fit_flag denotes contingencies in SWE's bimax VDF fit -- empirically checked
+                # against a real event (2026-01-19 solar wind shock): every fit_flag value other
+                # than 10 ("solar wind parameters OK") or 11 (undocumented but the dominant value
+                # in quiet/normal intervals) was found concentrated on a spurious ~250-400 km/s
+                # thermal-speed spike coincident with "alpha particle" contingency flags (1, 2, 5,
+                # 7 -- e.g. "alphas too fast, out of SWE range") during a period the actual proton
+                # thermal speed was ordinary. Keeping only 10/11 errs toward excluding legitimate
+                # points rather than risking another such spike -- a deliberate conservative
+                # choice (prefer this reference reading too cold over too hot).
+                wind_flag = numpy.array(fWind['fit_flag'], dtype=int)
+                wind_w[~numpy.isin(wind_flag, [10, 11])] = numpy.nan
+                n_flag_rejected = int(numpy.sum(~numpy.isin(wind_flag, [10, 11]) & numpy.isfinite(wind_vx)))
+                if n_flag_rejected > 0:
+                    print(f"  WIND H1 SWE: rejecting {n_flag_rejected} pt(s) with fit_flag not in {{10, 11}}")
+
+                # Most-probable-speed convention (matches SWE's own W definition): w = sqrt(2kT/m).
+                MP_SI, KB_SI = 1.6726e-27, 1.380649e-23
+                wind_T = (wind_w * 1000.0) ** 2 * MP_SI / (2.0 * KB_SI)
+
+                wind_vx_filled = numpy.where(numpy.isfinite(wind_vx), wind_vx, -400.0)
+                wind_x_filled = numpy.where(numpy.isfinite(wind_x), wind_x, 220.0)
+                wind_propagation_delays = ((target_x - wind_x_filled) * 6371.0) / wind_vx_filled
+                wind_time_delta_shifted = wind_time_delta + wind_propagation_delays
+
+                sort_wind = numpy.argsort(wind_time_delta_shifted)
+                t_wind_shifted_sorted = wind_time_delta_shifted[sort_wind]
+                wind_T_sorted = wind_T[sort_wind]
+                te_fit_target_merged = interp_finite(
+                    common_times, t_wind_shifted_sorted, wind_T_sorted, max_gap_seconds=numpy.inf
+                )
+                n_wind_finite = int(numpy.isfinite(te_fit_target_merged).sum())
+                print(f"  WIND H1 SWE: {len(fWind['Epoch'])} native pts, "
+                      f"{n_wind_finite}/{len(common_times)} gridded pts finite")
+            except Exception as e:
+                print(f"  WIND H1 SWE fetch failed ({e}), falling back to OMNI as fit target")
+                te_fit_target_merged = te_omni_merged
+        else:
+            te_fit_target_merged = te_omni_merged
 
         # ===== INTERPOLATE CHANNELS TO TIMELINE =====
         print(f"\n=== INTERPOLATION TO COMMON GRID ===")
@@ -510,6 +664,32 @@ class ARTEMIS(OMNI):
         def apply_temperature_fit_linear(te_grid, coeffs):
             return coeffs['a'] + coeffs['b'] * te_grid
 
+        def huber_irls_fit(design, Yv, n_iter=10, huber_k=1.345):
+            """
+            Iteratively reweighted least squares with a Huber loss -- an initial OLS pass
+            (every point weighted equally) is used only to get residuals; from there, points
+            with a large residual (in units of a robust MAD-based scale) are progressively
+            down-weighted rather than left free to pull the fit toward themselves, which is
+            what plain OLS does with a high-leverage outlier (see temperature_fit_robust
+            docstring). huber_k=1.345 is the standard constant giving ~95% efficiency under
+            purely Gaussian residuals while still bounding outlier influence.
+            """
+            beta, *_ = numpy.linalg.lstsq(design, Yv, rcond=None)
+            for _ in range(n_iter):
+                resid = Yv - design @ beta
+                scale = 1.4826 * numpy.median(numpy.abs(resid - numpy.median(resid)))
+                if not numpy.isfinite(scale) or scale < 1e-12:
+                    break
+                u = numpy.abs(resid) / scale
+                weights = numpy.where(u <= huber_k, 1.0, huber_k / u)
+                sw = numpy.sqrt(weights)
+                beta_new, *_ = numpy.linalg.lstsq(design * sw[:, None], Yv * sw, rcond=None)
+                if numpy.allclose(beta_new, beta, rtol=1e-6, atol=1e-9):
+                    beta = beta_new
+                    break
+                beta = beta_new
+            return beta
+
         def calc_temperature_fit_velocity(te_grid, v_mag_grid, te_omni_grid):
             W = (v_mag_grid / 400.0) ** 2
             valid = numpy.isfinite(te_grid) & (te_grid > 0) & numpy.isfinite(te_omni_grid) & \
@@ -518,29 +698,33 @@ class ARTEMIS(OMNI):
                 return {'a': 0.0, 'b0': 1.0, 'b1': 0.0}  # not enough overlap to fit -- identity
             Wv, Tv, Yv = W[valid], te_grid[valid], te_omni_grid[valid]
             design = numpy.column_stack([Wv, Tv, Wv * Tv])
-            (a, b0, b1), *_ = numpy.linalg.lstsq(design, Yv, rcond=None)
+            if self.temperature_fit_robust:
+                a, b0, b1 = huber_irls_fit(design, Yv)
+            else:
+                (a, b0, b1), *_ = numpy.linalg.lstsq(design, Yv, rcond=None)
             return {'a': float(a), 'b0': float(b0), 'b1': float(b1)}
 
         def apply_temperature_fit_velocity(te_grid, v_mag_grid, coeffs):
             W = (v_mag_grid / 400.0) ** 2
             return coeffs['a'] * W + (coeffs['b0'] + coeffs['b1'] * W) * te_grid
 
+        target_label = 'wind' if self.temperature_fit_target == 'wind' else 'omni'
         if self.temperature_fit_method == 'velocity':
             v_mag_p1 = numpy.sqrt(vx_p1 ** 2 + vy_p1 ** 2 + vz_p1 ** 2)
             v_mag_p2 = numpy.sqrt(vx_p2 ** 2 + vy_p2 ** 2 + vz_p2 ** 2)
-            temp_fit_p1 = calc_temperature_fit_velocity(te_p1_grid, v_mag_p1, te_omni_merged)
-            temp_fit_p2 = calc_temperature_fit_velocity(te_p2_grid, v_mag_p2, te_omni_merged)
-            print(f"  P1 temperature fit: T_omni ~= {temp_fit_p1['a']:.3e}*W + "
+            temp_fit_p1 = calc_temperature_fit_velocity(te_p1_grid, v_mag_p1, te_fit_target_merged)
+            temp_fit_p2 = calc_temperature_fit_velocity(te_p2_grid, v_mag_p2, te_fit_target_merged)
+            print(f"  P1 temperature fit: T_{target_label} ~= {temp_fit_p1['a']:.3e}*W + "
                   f"({temp_fit_p1['b0']:.3f} + {temp_fit_p1['b1']:.3e}*W) * T_p1")
-            print(f"  P2 temperature fit: T_omni ~= {temp_fit_p2['a']:.3e}*W + "
+            print(f"  P2 temperature fit: T_{target_label} ~= {temp_fit_p2['a']:.3e}*W + "
                   f"({temp_fit_p2['b0']:.3f} + {temp_fit_p2['b1']:.3e}*W) * T_p2")
             te_p1_grid = apply_temperature_fit_velocity(te_p1_grid, v_mag_p1, temp_fit_p1)
             te_p2_grid = apply_temperature_fit_velocity(te_p2_grid, v_mag_p2, temp_fit_p2)
         else:
-            temp_fit_p1 = calc_temperature_fit_linear(te_p1_grid, te_omni_merged)
-            temp_fit_p2 = calc_temperature_fit_linear(te_p2_grid, te_omni_merged)
-            print(f"  P1 temperature fit: T_omni ~= {temp_fit_p1['a']:.3e} + {temp_fit_p1['b']:.3f} * T_p1")
-            print(f"  P2 temperature fit: T_omni ~= {temp_fit_p2['a']:.3e} + {temp_fit_p2['b']:.3f} * T_p2")
+            temp_fit_p1 = calc_temperature_fit_linear(te_p1_grid, te_fit_target_merged)
+            temp_fit_p2 = calc_temperature_fit_linear(te_p2_grid, te_fit_target_merged)
+            print(f"  P1 temperature fit: T_{target_label} ~= {temp_fit_p1['a']:.3e} + {temp_fit_p1['b']:.3f} * T_p1")
+            print(f"  P2 temperature fit: T_{target_label} ~= {temp_fit_p2['a']:.3e} + {temp_fit_p2['b']:.3f} * T_p2")
             te_p1_grid = apply_temperature_fit_linear(te_p1_grid, temp_fit_p1)
             te_p2_grid = apply_temperature_fit_linear(te_p2_grid, temp_fit_p2)
 
@@ -637,6 +821,24 @@ class ARTEMIS(OMNI):
         p1_valid = numpy.isfinite(vx_p1) & numpy.isfinite(ne_p1) & (ne_p1 > 0.5) & (vx_p1 < -200.0) & (~p1_in_geometric_wake)
         p2_valid = numpy.isfinite(vx_p2) & numpy.isfinite(ne_p2) & (ne_p2 > 0.5) & (vx_p2 < -200.0) & (~p2_in_geometric_wake)
 
+        # 2b. Optional cross-check against OMNI's own (independently measured) Vx -- see
+        # omni_velocity_consistency_check docstring. A probe's own quality flags/spacecraft
+        # potential do not reliably catch a photoelectron-contaminated (systematically too-low)
+        # bulk velocity; comparing directly against an independent reference does. A point where
+        # OMNI itself is unavailable is never penalized -- unverifiable, not invalid.
+        if self.omni_velocity_consistency_check:
+            omni_finite = numpy.isfinite(vx_omni_merged)
+            p1_deviation_ok = ~omni_finite | (numpy.abs(vx_p1 - vx_omni_merged) <= self.omni_velocity_max_deviation_kms)
+            p2_deviation_ok = ~omni_finite | (numpy.abs(vx_p2 - vx_omni_merged) <= self.omni_velocity_max_deviation_kms)
+            n_p1_rejected = int((p1_valid & ~p1_deviation_ok).sum())
+            n_p2_rejected = int((p2_valid & ~p2_deviation_ok).sum())
+            if n_p1_rejected > 0 or n_p2_rejected > 0:
+                print(f"  omni_velocity_consistency_check: rejecting P1 at {n_p1_rejected} pt(s), "
+                      f"P2 at {n_p2_rejected} pt(s) for deviating from OMNI Vx by more than "
+                      f"{self.omni_velocity_max_deviation_kms:.0f} km/s")
+            p1_valid = p1_valid & p1_deviation_ok
+            p2_valid = p2_valid & p2_deviation_ok
+
         # 3. Calculate absolute 3D distance from the center of the Moon (Lunar Altitude)
         r_3d_sse_p1 = numpy.sqrt(sse_x_p1**2 + sse_y_p1**2 + sse_z_p1**2)
         r_3d_sse_p2 = numpy.sqrt(sse_x_p2**2 + sse_y_p2**2 + sse_z_p2**2)
@@ -655,9 +857,49 @@ class ARTEMIS(OMNI):
         score_p1 = r_perp_sse_p1 - p1_flank_sheath_penalty + p1_quality_bonus
         score_p2 = r_perp_sse_p2 - p2_flank_sheath_penalty + p2_quality_bonus
 
+        # 6b. Internal (ARTEMIS-only, no OMNI/WIND dependency) mutual-consistency override.
+        # The geometric score above has no way to know a probe's own velocity moment is wrong --
+        # confirmed against a real event: P1 read Vx ~40% too low for 90+ minutes (photoelectron
+        # contamination diluting the density-weighted bulk velocity) while P2 stayed accurate,
+        # and neither probe's own quality flag nor spacecraft potential cleanly separated good
+        # from bad samples enough to filter on directly (see omni_velocity_consistency_check's
+        # docstring for why an EXTERNAL reference isn't the right primary tool either -- P1/P2
+        # exist precisely to see real local structure OMNI/WIND can miss, so a single external
+        # disagreement shouldn't disqualify a probe). What IS internally checkable: P1 and P2 are
+        # close enough (both within ~tens of RE of the Moon) that a large, SUSTAINED disagreement
+        # between them -- not a brief one, which could be real local structure moving past one
+        # probe before the other -- means at least one of them is currently wrong. When that
+        # happens and both are otherwise "valid", break the tie toward P2: the same investigation
+        # found P2 routinely achieves a genuinely clean (qual=0, Ne/Ni<2) electron density
+        # reading, while P1 did not do so even once in the comparable window -- a real, if
+        # imperfectly-predictive, asymmetry in which probe's contamination is currently better
+        # controlled.
+        if self.p1p2_disagreement_check:
+            both_valid = p1_valid & p2_valid
+            vx_disagreement = numpy.abs(vx_p1 - vx_p2)
+            large_disagreement = both_valid & (vx_disagreement > self.p1p2_disagreement_max_kms)
+            # Keep only runs of sustained disagreement at least min_sustained_sec long -- same
+            # edge-detection pattern as the "ARTEMIS BURST ERASER" below, applied to a boolean
+            # mask instead of a source-id array.
+            sustained_disagreement = numpy.zeros(len(common_times), dtype=bool)
+            run_edges = numpy.diff(numpy.concatenate(([0], large_disagreement.astype(int), [0])))
+            run_starts = numpy.where(run_edges == 1)[0]
+            run_ends = numpy.where(run_edges == -1)[0]
+            for rs, re_ in zip(run_starts, run_ends):
+                if (common_times[re_ - 1] - common_times[rs]) >= self.p1p2_disagreement_min_sustained_sec:
+                    sustained_disagreement[rs:re_] = True
+            n_sustained = int(sustained_disagreement.sum())
+            if n_sustained > 0:
+                print(f"  p1p2_disagreement_check: {n_sustained} pt(s) where P1/P2 Vx sustainedly "
+                      f"disagree by more than {self.p1p2_disagreement_max_kms:.0f} km/s -- "
+                      f"defaulting to P2 there")
+        else:
+            sustained_disagreement = numpy.zeros(len(common_times), dtype=bool)
+
         # 7. Execution Matrix
         # Defer entirely to the physical score rankings, bypassing fragile velocity vector checks
-        p1_preferred = (score_p1 >= score_p2)
+        # -- except where 6b overrides toward P2 during a confirmed sustained disagreement.
+        p1_preferred = (score_p1 >= score_p2) & ~sustained_disagreement
 
         src_vx_filled = numpy.zeros(len(common_times), dtype=int)
         src_vx_filled[p1_preferred & p1_valid] = 1
@@ -666,12 +908,21 @@ class ARTEMIS(OMNI):
         src_vx_filled[(src_vx_filled == 0) & p2_valid] = 2
 
         # ARTEMIS BURST ERASER (15-Minute Minimum Dwell Time)
-        min_artemis_burst_seconds = 900.0  
+        # A run containing a confirmed 6b disagreement override is exempt, regardless of its
+        # duration -- otherwise a bad-P1 stretch between p1p2_disagreement_min_sustained_sec
+        # (default 600s) and min_artemis_burst_seconds (900s) gets correctly switched to P2 by
+        # 6b, then silently reverted straight back to the known-bad P1 value by this eraser a
+        # few lines later, since it has no knowledge the short run was a deliberate quality
+        # override rather than an ordinary geometric switch. Confirmed as the mechanism behind
+        # a real event where the P2 fallback still let a low-biased P1 Vx through.
+        min_artemis_burst_seconds = 900.0
         edges = numpy.diff(numpy.concatenate(([0], src_vx_filled, [0])))
         burst_starts = numpy.where(edges != 0)[0]
         for i in range(len(burst_starts) - 1):
             s, e = burst_starts[i], burst_starts[i+1]
             if src_vx_filled[s] in [1, 2]:
+                if sustained_disagreement[s:e].any():
+                    continue
                 if (common_times[e - 1] - common_times[s]) < min_artemis_burst_seconds:
                     left_id = src_vx_filled[s - 1] if s > 0 else 0
                     right_id = src_vx_filled[e] if e < len(src_vx_filled) else 0

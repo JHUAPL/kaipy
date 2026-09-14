@@ -36,6 +36,7 @@ voltpic.py -id $RUNID --vid -ncpus 36
 
 # Import standard modules.
 import argparse
+import gc
 import sys
 import os
 import re
@@ -50,7 +51,7 @@ import h5py as h5
 import tqdm
 from alive_progress import alive_it
 from multiprocessing import Pool
-from psutil import cpu_count
+import multiprocessing
 
 # Import project-specific modules.
 import kaipy.cdaweb_utils as cdaweb_utils
@@ -60,6 +61,7 @@ import kaipy.remix.volt as volt
 import kaipy.remix.dk as dk
 import kaipy.kaiViz as kv
 import kaipy.kdefs as kd
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus, imap_unordered_with_timeout
 
 
 # Program constants and defaults
@@ -204,10 +206,21 @@ def makePlot(i, voltFile, dkFile, nStp, args, varDict):
     # Read the data into the volt (potential/FAC) and dk (conductance/precip) objects.
     voltIon = volt.volt(voltFile, nStp)
     dkIon = dk.dk(dkFile, nStp)
-    # Load global Step data once; hemisphere slicing is done later, right
-    # before plotting each panel set.
-    voltIon.init_vars()
-    dkIon.init_vars(mode='voltpic', need_mndf=do_mndf)
+
+    # Load only the fields this invocation will actually plot, e.g. skip
+    # DK's 'Potential' (only needed to compute 'joule') when -nflux selects
+    # 'flux' instead. Anything left out is still available on demand if
+    # touched later (see volt.volt._ensure_var / dk.dk._ensure_var).
+    volt_vars = ['current', 'potential']
+    dk_vars = ['sigmap', 'sigmah', 'energy', 'eflux', 'flux' if do_nflux else 'joule']
+    if do_mndf:
+        dk_vars.append('amtype')
+
+    # Load this Step's global (both-hemisphere) data once; hemisphere
+    # slicing (a cheap view/flip, not a re-read) happens per hemisphere
+    # below, right before plotting each panel set.
+    voltIon.init_vars(variables=volt_vars)
+    dkIon.init_vars(variables=dk_vars)
     if debug:
         print("voltIon = %s" % voltIon)
         print("dkIon = %s" % dkIon)
@@ -314,7 +327,8 @@ def makePlot(i, voltFile, dkFile, nStp, args, varDict):
     voltIon.ion.clear_cache()
     dkIon.ion.clear_cache()
 
-    plt.close(fig)
+    plt.close('all')  # close all figures, not just the current one
+    gc.collect()      # free large arrays before worker process exits
     return 1
 
 
@@ -465,19 +479,37 @@ def main():
             }
             # Make list of parallel arguments
             ag = [(i, voltFile, dkFile, nStp, args, varDict) for i, nStp in enumerate(sIds)]
-            ncpus = min(int(ncpus), cpu_count(logical=False))
+            # Cap at what this job's CPU affinity mask actually allows (the
+            # real allocation on whatever node it landed on, hyperthread
+            # siblings included where the scheduler grants them -- see
+            # allocated_cpu_count's docstring), then further cap by
+            # estimated available memory.
+            ncpus = min(int(ncpus), allocated_cpu_count())
+            ncpus = estimate_safe_ncpus(ncpus, dkFile)
             print('Doing multithreading on', ncpus, 'threads')
-            with Pool(processes=ncpus) as pool:
+            with Pool(processes=ncpus, maxtasksperchild=1) as pool:
                 try:
-                    for f in tqdm.tqdm(pool.imap_unordered(makePlot_wrapper, ag, chunksize=1), total=len(ag)):
+                    for f in tqdm.tqdm(imap_unordered_with_timeout(pool, makePlot_wrapper, ag), total=len(ag)):
                         f  # No need for f.result(), just iterate to trigger exceptions
+                except multiprocessing.TimeoutError:
+                    print(
+                        "A worker did not return a result in time -- it was likely "
+                        "killed (e.g. out of memory) partway through a frame. Try "
+                        "again with a lower -ncpus. Terminating worker pool..."
+                    )
+                    pool.terminate()
+                    pool.join()
+                    raise
                 except Exception as e:
                     print(f"Error in worker process: {e}")
                     pool.terminate()
                     pool.join()
                     raise  # Optionally re-raise to stop the script
-                pool.close()
-                pool.join()
+                # All results collected — terminate immediately instead of pool.close()+join().
+                # With maxtasksperchild=1, each worker exits after 1 task; waiting for graceful
+                # Python interpreter shutdown (h5py/matplotlib atexit handlers) across hundreds
+                # of workers causes the post-tqdm hang. terminate() kills them instantly.
+                pool.terminate()
 
             print("Done making all the images. Go to voltVid folder")
 

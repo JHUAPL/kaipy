@@ -1,7 +1,6 @@
 
 # Standard modules
 import sys
-import collections.abc
 
 # Third-party modules
 import h5py
@@ -14,6 +13,7 @@ import cmasher as cmr
 # Kaipy modules
 from kaipy.kdefs import RionE, REarth
 from kaipy.remix._gridutils import _grid_to_spherical
+from kaipy.remix._lazydata import LazyStepData
 
 Ri      = RionE          # radius of ionosphere in 1000km
 Re      = REarth*1.e-6   # radius of Earth in 1000km
@@ -26,87 +26,42 @@ flxCM = cm.inferno
 eflxCM = plt.get_cmap('cmr.seaweed')
 
 
-class LazyIonData(collections.abc.Mapping):
+class LazyIonData(LazyStepData):
 	r"""
 	Lazily-loading, read-only mapping over the REMIX ionosphere Step data.
+	See kaipy.remix._lazydata.LazyStepData for the shared lazy-read/cache/
+	preload behavior.
 
 	Grid coordinates ('X', 'Y', 'R', 'THETA') are read once at construction
-	time since they are small and used throughout the remix class. Every
-	other dataset in the requested Step group (e.g. 'Pedersen conductance
-	NORTH') is read from the HDF5 file only the first time it is accessed
-	via __getitem__ (e.g. ion['Pedersen conductance NORTH']), then cached
-	in memory for the lifetime of this object.
-
-	The underlying HDF5 file is opened and closed for every read; it is
-	never held open on self. This makes instances of this class safe to
-	create and use independently inside separate worker processes (e.g.
-	multiprocessing.Pool), since no open file handle needs to be shared
-	or pickled across process boundaries.
+	time since they are small and used throughout the remix class ('R'/
+	'THETA' are derived from 'X'/'Y', not stored in the file). Every other
+	dataset in the requested Step group (e.g. 'Pedersen conductance NORTH')
+	is read from the HDF5 file only the first time it is accessed via
+	__getitem__ (e.g. ion['Pedersen conductance NORTH']), then cached in
+	memory for the lifetime of this object.
 
 	Args:
 		h5file (str): The path to the REMIX file in HDF5 format.
 		step (int): The step number of the data to be loaded.
 	"""
 
-	def __init__(self, h5file, step):
-		self.h5file = h5file
-		self.step = step
-		self._group = 'Step#%d' % step
-		self._cache = {}
+	_root_keys = frozenset({'X', 'Y'})
 
-		with h5py.File(h5file, 'r') as f:
-			self._cache['X'] = f['X'][:]
-			self._cache['Y'] = f['Y'][:]
-			self._step_keys = frozenset(f[self._group].keys())
+	def _discover(self, f):
+		x = f['X'][:]
+		y = f['Y'][:]
+		self._cache['X'] = x
+		self._cache['Y'] = y
+		self._cache['R'], self._cache['THETA'] = _grid_to_spherical(x, y)
 
-		self._cache['R'], self._cache['THETA'] = _grid_to_spherical(self._cache['X'], self._cache['Y'])
-
-	def __getitem__(self, key):
-		if key in self._cache:
-			return self._cache[key]
-		if key not in self._step_keys:
-			raise KeyError(key)
-		with h5py.File(self.h5file, 'r') as f:
-			data = f[self._group][key][:]
-		self._cache[key] = data
-		return data
-
-	def preload(self, keys):
-		"""
-		Load multiple Step datasets in a single HDF5 open/close cycle.
-
-		Only missing keys that exist in this Step are read and cached.
-		"""
-		missing = [k for k in keys if k not in self._cache and k in self._step_keys]
-		if not missing:
-			return
-		with h5py.File(self.h5file, 'r') as f:
-			step_group = f[self._group]
-			for key in missing:
-				self._cache[key] = step_group[key][:]
-
-	def __contains__(self, key):
-		# Checked against cached keys and the known dataset names (cheap,
-		# no file I/O) rather than the default Mapping.__contains__, which
-		# would trigger a full read just to answer a membership test.
-		return key in self._cache or key in self._step_keys
-
-	def __iter__(self):
-		return iter(set(self._cache) | self._step_keys)
-
-	def __len__(self):
-		return len(set(self._cache) | self._step_keys)
-
-	def clear_cache(self):
+	def clear_cache(self, keep=None):
 		"""
 		Drop cached Step datasets to free memory, keeping the grid
 		coordinates ('X', 'Y', 'R', 'THETA') since they are cheap and used
 		throughout the remix class. Subsequent access to a cleared key
 		transparently re-reads it from disk.
 		"""
-		for key in list(self._cache.keys()):
-			if key not in ('X', 'Y', 'R', 'THETA'):
-				del self._cache[key]
+		super().clear_cache(keep=keep if keep is not None else ('X', 'Y', 'R', 'THETA'))
 
 
 class remix:
@@ -169,7 +124,7 @@ class remix:
 		This class assumes that the REMIX file is in a specific format and follows certain naming conventions for the variables.
 	"""
 
-	def __init__(self, h5file, step, sliced='all'):
+	def __init__(self, h5file, step):
 		"""
 		Initialize the Remix object.
 
@@ -185,8 +140,8 @@ class remix:
 		# Create the ion object to store data and coordinates. Step datasets
 		# (e.g. 'Pedersen conductance NORTH') are read from h5file lazily, on
 		# first access, instead of eagerly loading every variable up front.
-		# Note: which keys get accessed (and therefore read) is controlled by
-		# the 'sliced' argument passed to init_vars, not by this 'sliced' arg.
+		# Which keys get accessed (and therefore read) is controlled by the
+		# 'sliced' argument passed to init_vars, not by anything here.
 		self.ion = LazyIonData(h5file, step)
 		self.Initialized = False
 
@@ -785,6 +740,9 @@ class remix:
 				if not doMNDF:
 					ax.text(-75.*np.pi/180.,1.2*r.max(),('min: '+format_str+'\nmax: ' +format_str) % 
 					  (variable.min() ,variable.max()))
+					if varname == 'current':
+						ax.text(-75.*np.pi/180., 1.05*r.max(),
+							r'$\int J_+$: %.2f MA' % pfac, fontsize=8)
 				else:
 					if varname in ['flux','Mflux','Dflux','Pflux','Bflux','Cflux']:
 						cticks = cb.get_ticks()

@@ -17,6 +17,7 @@ except ImportError:
 
 # Standard
 import datetime
+import os
 import re
 
 class OMNI(SolarWind):
@@ -491,12 +492,182 @@ class OMNIW(OMNI):
 
     """
 
+    # Canonical field name -> regex tried against each OMNIWeb custom-subset .fmt item's
+    # free-text label (case-insensitive, order-independent). A user's custom subset request
+    # can list columns in any order and include extra items OMNIW doesn't need (e.g. "Flow
+    # speed") -- every label is checked against every pattern, so position never matters and
+    # unrecognized items are simply ignored rather than rejected.
+    _WIND_FIELD_PATTERNS = {
+        'year': r'^year\b',
+        'doy': r'^day\b',
+        'hour': r'^hour\b',
+        'minute': r'^min(ute)?\b',
+        'bx': r'^bx\b',
+        'by': r'^by\b',
+        'bz': r'^bz\b',
+        'vx': r'^vx\b',
+        'vy': r'^vy\b',
+        'vz': r'^vz\b',
+        'n': r'^(proton\s+density|density)\b',
+        'temperature': r'^temp(erature)?\b',
+        'x_target': r'^x\s*\(?\s*(target|bsn)\b',
+        'y_target': r'^y\s*\(?\s*(target|bsn)\b',
+        'z_target': r'^z\s*\(?\s*(target|bsn)\b',
+    }
+    # Human-readable description of each field OMNIW actually needs -- used only to build a
+    # clear "you're missing X" error naming what to add to the OMNIWeb custom-subset request.
+    _WIND_FIELD_DESCRIPTIONS = {
+        'year': 'Year',
+        'doy': 'Day (day of year)',
+        'hour': 'Hour',
+        'minute': 'Minute',
+        'bx': 'BX, nT (GSE)',
+        'by': 'BY, nT (GSE)',
+        'bz': 'BZ, nT (GSE)',
+        'vx': 'Vx Velocity, km/s (GSE)',
+        'vy': 'Vy Velocity, km/s (GSE)',
+        'vz': 'Vz Velocity, km/s (GSE)',
+        'n': 'Proton Density, n/cc',
+        'temperature': 'Temperature, K',
+        'x_target': 'X (target/BSN), Re',
+        'y_target': 'Y (target/BSN), Re',
+        'z_target': 'Z (target/BSN), Re',
+    }
+    # Bx is frame-invariant under the shared-X-axis GSE<->GSM rotation; By/Bz/Vy/Vz are not --
+    # OMNIW's whole pipeline (see class docstring) assumes GSE, so these need checking.
+    _WIND_REQUIRES_GSE = ('by', 'bz', 'vy', 'vz')
+
+    @staticmethod
+    def __resolve_wind_file_pair(fWIND):
+        """
+        Given either half of an OMNIWeb custom-subset file pair (the '.lst' data file or its
+        companion '.fmt' format file), return (lst_path, fmt_path) -- erroring clearly if the
+        other half can't be found alongside it (OMNIWeb always produces both with matching
+        basenames).
+        """
+        base, ext = os.path.splitext(fWIND)
+        ext_lower = ext.lower()
+        if ext_lower == '.lst':
+            lst_path, fmt_path = fWIND, base + '.fmt'
+        elif ext_lower == '.fmt':
+            fmt_path, lst_path = fWIND, base + '.lst'
+        else:
+            raise ValueError(
+                f"-fn must point to an OMNIWeb custom-subset '.lst' (data) or '.fmt' (format) "
+                f"file -- got {fWIND!r}, which has neither extension."
+            )
+        if not os.path.isfile(lst_path):
+            raise FileNotFoundError(
+                f"WIND data file not found: {lst_path!r} (resolved from -fn={fWIND!r})"
+            )
+        if not os.path.isfile(fmt_path):
+            raise FileNotFoundError(
+                f"WIND format file not found: {fmt_path!r} (resolved from -fn={fWIND!r}) -- "
+                f"OMNIWeb custom-subset requests always produce a '.lst'/'.fmt' pair with "
+                f"matching basenames; re-download both files together."
+            )
+        return lst_path, fmt_path
+
+    @classmethod
+    def __parse_wind_fmt_file(cls, fmt_path):
+        """
+        Parse an OMNIWeb custom-subset '.fmt' file into an ordered list of
+        {'index', 'label', 'format', 'width', 'canonical'} dicts, one per data column in the
+        file's own column order ('index' is the 1-based position used to slice the matching
+        '.lst' file). 'canonical' is the recognized field name (_WIND_FIELD_PATTERNS) or None
+        for an item the user included that OMNIW doesn't need (e.g. 'Flow speed') -- extra
+        items are fine and simply carried through unused. Column order is NOT assumed to match
+        any particular layout: every label is matched against every pattern regardless of its
+        position, so a custom subset can list required fields in any order.
+
+        Raises ValueError listing every missing required field at once if any of
+        _WIND_FIELD_DESCRIPTIONS isn't present, or if a By/Bz/Vy/Vz item is explicitly GSM
+        (OMNIW requires GSE).
+        """
+        item_re = re.compile(r'^\s*(\d+)\s+(.+?)\s+([IF]\d+(?:\.\d+)?)\s*$')
+        items = []
+        with open(fmt_path) as f:
+            for line in f:
+                m = item_re.match(line)
+                if not m:
+                    continue
+                index, label, fmt_code = m.groups()
+                width = int(re.match(r'^[IF](\d+)', fmt_code).group(1))
+                canonical = None
+                for name, pattern in cls._WIND_FIELD_PATTERNS.items():
+                    if re.search(pattern, label, re.IGNORECASE):
+                        canonical = name
+                        break
+                items.append({
+                    'index': int(index), 'label': label, 'format': fmt_code,
+                    'width': width, 'canonical': canonical,
+                })
+
+        found = {item['canonical'] for item in items if item['canonical'] is not None}
+        missing = [name for name in cls._WIND_FIELD_DESCRIPTIONS if name not in found]
+        if missing:
+            missing_desc = '\n'.join(f"  - {cls._WIND_FIELD_DESCRIPTIONS[name]}" for name in missing)
+            found_desc = '\n'.join(f"  {it['index']}: {it['label']} ({it['format']})" for it in items)
+            raise ValueError(
+                f"WIND format file {fmt_path!r} is missing required column(s):\n{missing_desc}\n\n"
+                f"Regenerate the OMNIWeb custom-subset request to also include the above (or "
+                f"double check they weren't requested under a different label). Columns "
+                f"actually found in this file:\n{found_desc}"
+            )
+
+        for name in cls._WIND_REQUIRES_GSE:
+            label = next(it['label'] for it in items if it['canonical'] == name)
+            if re.search(r'\bgsm\b', label, re.IGNORECASE) and not re.search(r'\bgse\b', label, re.IGNORECASE):
+                raise ValueError(
+                    f"WIND format file {fmt_path!r}: column {label!r} is in GSM coordinates, "
+                    f"but OMNIW requires GSE for By/Bz/Vy/Vz. Regenerate the OMNIWeb "
+                    f"custom-subset request using the GSE component instead."
+                )
+
+        return items
+
+    @staticmethod
+    def __read_wind_lst_file(lst_path, fmt_items):
+        """
+        Parse a '.lst' file using the fixed-width column layout derived from its '.fmt' file
+        (fmt_items, from __parse_wind_fmt_file). OMNIWeb custom-subset files pack each column
+        to its exact declared Fortran field width with no guaranteed delimiter between adjacent
+        columns (a value filling its full width abuts the next field with zero separating
+        space), so this slices by character position rather than splitting on whitespace.
+        Returns {canonical_name: 1D float array}, one entry per recognized column -- columns
+        present in the file but not needed by OMNIW are parsed but simply left out of the
+        result.
+        """
+        widths = [item['width'] for item in fmt_items]
+        starts = numpy.cumsum([0] + widths[:-1])
+        ends = numpy.cumsum(widths)
+
+        rows = []
+        with open(lst_path) as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                rows.append([float(line[s:e]) for s, e in zip(starts, ends)])
+        data_array = numpy.array(rows)
+
+        return {
+            item['canonical']: data_array[:, item['index'] - 1]
+            for item in fmt_items if item['canonical'] is not None
+        }
+
     def __init__(self, fWIND=None, t0=None, t1=None, doFilter=False, sigmaVal=3.0, windowsize=5):
         """
         Initialize the OMNI class.
 
         Args:
-            fWIND (str): Path to the solar wind data file. Default is None.
+            fWIND (str): Path to an OMNIWeb custom-subset file -- either the '.lst' (data) or
+                '.fmt' (format) file of the pair; whichever one is given, its companion is
+                located automatically alongside it (same basename, same directory). The .fmt
+                file is parsed to determine which column is which and to confirm every field
+                OMNIW needs is present, regardless of the order columns were requested in or
+                whether extra optional columns were also included. Default is None (fetch the
+                equivalent data automatically from SPDF's high-res OMNI WIND-specific product
+                instead of reading a local file).
             doFilter (bool): Flag indicating whether to apply filtering. Default is False.
             sigmaVal (float): Sigma value for filtering. Default is 3.0.
             windowsize (int): Size of the window for filtering. Should be odd and centered on index. Default is 5.
@@ -550,35 +721,33 @@ class OMNIW(OMNI):
     def __readWData(self, t0,t1,fWIND=None):
         """
         Returns a 2D array (of strings) containing data from the file.
-        
-        TODO: Read the fmt and figure out which column is which. This would make things easier
-        and more user-friendly. However, for now, we'll just assume the file is exactly 
-        these quantities in this order.
         """
-        
+
         cdas = CdasWs()
 
         if fWIND is not None:
             print('Retrieving solar wind data from WIND file')
-            filedata = numpy.genfromtxt(fWIND)
-            ntimes = numpy.shape(filedata)[0]
-            
-            yrs = filedata[:,0]
-            doy = filedata[:,1]
-            hrs = filedata[:,2]
-            mns = filedata[:,3]
-            bx  = filedata[:,4] #nT
-            by  = filedata[:,5] #nT
-            bz  = filedata[:,6] #nT
-            vx  = filedata[:,7] #km/s
-            vy  = filedata[:,8] #km/s
-            vz  = filedata[:,9] #km/s
-            n   = filedata[:,10] #n/cc
-            T   = filedata[:,11] #K
-            xBow   = filedata[:,12] #RE
-            yBow   = filedata[:,13] #RE
-            zBow   = filedata[:,14] #RE
-            
+            lst_path, fmt_path = self.__resolve_wind_file_pair(fWIND)
+            fmt_items = self.__parse_wind_fmt_file(fmt_path)
+            cols = self.__read_wind_lst_file(lst_path, fmt_items)
+            ntimes = len(cols['year'])
+
+            yrs = cols['year']
+            doy = cols['doy']
+            hrs = cols['hour']
+            mns = cols['minute']
+            bx  = cols['bx']            #nT
+            by  = cols['by']            #nT
+            bz  = cols['bz']            #nT
+            vx  = cols['vx']            #km/s
+            vy  = cols['vy']            #km/s
+            vz  = cols['vz']            #km/s
+            n   = cols['n']             #n/cc
+            T   = cols['temperature']   #K
+            xBow   = cols['x_target']   #RE
+            yBow   = cols['y_target']   #RE
+            zBow   = cols['z_target']   #RE
+
         else:
             print('Retrieving OMNI propagated WIND data from OMNIWeb')
             yrs,doy,hrs,mns,bx,by,bz,vx,vy,vz,n,T,xBow,yBow,zBow =self.__getOMNIWIND(t0,t1)
