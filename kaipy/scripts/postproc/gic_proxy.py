@@ -25,7 +25,7 @@ import shapely
 
 ISOFMT = '%Y-%m-%dT%H:%M:%S.%f'
 
-def extract_indices(rundir, runid):
+def extract_indices(rundir, runid, deltab_extension = ".deltab.h5"):
     '''
     Extracts SuperMAGE geomagnetic indices from dB results of a given MAGE run.
     Note that calcdb.x must be run on the MAGE results before using this tool.
@@ -42,7 +42,7 @@ def extract_indices(rundir, runid):
     data : DataFrame
         Pandas DataFrame containing the extracted SuperMAGE indices.
     '''
-    dbFile = os.path.join(rundir, runid+".deltab.h5")
+    dbFile = os.path.join(rundir, runid+deltab_extension)
 
     db = msph.GamsphPipe(rundir, runid, doFast=False)
     gsph = msph.GamsphPipe(rundir,runid,doFast=False)
@@ -80,15 +80,15 @@ def extract_indices(rundir, runid):
     data['Epoch'] = pd.to_datetime(data['Epoch'], utc = True)
     return data
 
-def extract_perturbations(rundir, runid):
+def extract_perturbations(rundir, runid, deltab_extension = ".deltab.h5"):
     '''
     Extracts magnetic perturbation components from dB results of given MAGE run.
     Returns timesteps of seven parameters on a geographic lat/lon grid.
     Parameters returned are, in order: 
     - `dBn`, the magnetic-northward perturbation
-    - `dBp`, the phi GEO coordinate perturbation
+    - `dBp`, the phi GEO coordinate perturbation, called Y in GIC extraction function read_mage
     - `dBr`, the radial GEO coordinate perturbation
-    - `dBt`, the theta GEO coordinate perturbation
+    - `dBt`, the theta GEO coordinate perturbation, called X in GIC extraction function read_mage
     - `smlat`, the latitude of this cell in SM coordinates
     - `smlon`, the longitude of this cell in SM coordinates
     - `|dB/dt|`, the naive time derivative of the perturbations
@@ -108,7 +108,7 @@ def extract_perturbations(rundir, runid):
     info : kaipy.kaiH5.H5Info object
         HDF info as extracted by kaiH5. Useful for plotting. TODO: ditch this and just use xarray for data
     '''
-    filepath = os.path.join(rundir, runid+".deltab.h5")
+    filepath = os.path.join(rundir, runid+deltab_extension)
 
     info = kh5.H5Info(filepath) # Get HDF info for timesteps, MJDs, etc.
 
@@ -256,7 +256,7 @@ def bin_real(data, n_bins = 24, lat_lim = [40, 80]):
 
             im_arr[j, i, 0] = np.nanmax(data.loc[mlt_bool&lat_bool&time_bool, 'N.nez']) # Max dBn in the bin (SMU)
             im_arr[j, i, 1] = np.nanmin(data.loc[mlt_bool&lat_bool&time_bool, 'N.nez']) # Min dBn in the bin (SML)
-            im_arr[j, i, 3] = np.nanmax(data.loc[mlt_bool&lat_bool&time_bool, 'dBdt']) # Min dBn in the bin (SML)
+            im_arr[j, i, 3] = np.nanmax(data.loc[mlt_bool&lat_bool&time_bool, 'dBdt']) # Max dBdt in the bin (SML)
 
     im_arr[:,:,2] = im_arr[:,:,0] - im_arr[:,:,1] # Calculate SME
 
@@ -276,8 +276,6 @@ def MJD2UT(mjd):
 def read_mage(fname):
     """Read the given MAGE deltab h5 file"""
     # The file of magnetic field data
-    # f = h5py.File("mageDB_SM.h5", "r")
-    # f = h5py.File("booDB.deltab.h5", "r")
     f = h5py.File(fname, "r")
     
     ntimes = len([x for x in f.keys() if "Step" in x])
@@ -292,14 +290,15 @@ def read_mage(fname):
     lons[lons > 180] -= 360
     lats = 90 - np.rad2deg(f["Thetacc"][0, ...]).ravel()
     
-    dB = np.empty((ntimes, len(lons), 2))
+    dB = np.empty((ntimes, len(lons), 3))
     for i, step in enumerate(steps):
-        dB[i, :, 0] = -f[step]["dBt"][0, ...].ravel()  # Theta [colatitude] (X)
-        dB[i, :, 1] = f[step]["dBp"][0, ...].ravel()  # Phi (Y)
+        dB[i, :, 0] = f[step]["dBr"][0, ...].ravel()  # Radial
+        dB[i, :, 1] = -f[step]["dBt"][0, ...].ravel()  # Theta [colatitude] (X)
+        dB[i, :, 2] = f[step]["dBp"][0, ...].ravel()  # Phi (Y)
 
     ds = xr.Dataset(coords={"longitude": ("site", lons),
                           "latitude": ("site", lats),
-                          "component": ["X", "Y"],
+                          "component": ["R", "T", "P"],
                           "time": times},
                   data_vars={"B": (("time", "site", "component"), dB)})
     return ds
@@ -376,8 +375,7 @@ def calc_e(mapping_dict, b_ds, model_sites_sorted):
     b_model = b_ds["B"].values
     # Create an empty Electric field dataset that we can index into
     ntimes = b_model.shape[0]
-    # We actually want B/E to be on the impedance site grid, not the original
-    # model grid
+    # We actually want B/E to be on the impedance site grid, not the original model grid
     b = np.zeros((ntimes, len(model_sites_sorted), 2))
     e = np.zeros_like(b)
 
@@ -388,13 +386,13 @@ def calc_e(mapping_dict, b_ds, model_sites_sorted):
         lats.append(site.latitude)
         # Pull out the magnetic field components for this site
         i = mapping_dict[site_num]
-        b[:, site_num, 0], b[:, site_num, 1] = b_model[:, i, 0], b_model[:, i, 1]
+        b[:, site_num, 0], b[:, site_num, 1] = b_model[:, i, 1], b_model[:, i, 2]
         e[:, site_num, 0], e[:, site_num, 1] = site.convolve_fft(b[:, site_num, 0], b[:, site_num, 1], dt=60)
         
     # Create a new dataset
     ds = xr.Dataset(coords={"longitude": ("site", lons),
                           "latitude": ("site", lats),
-                          "component": ["X", "Y"],
+                          "component": ["T", "P"],
                           "time": b_ds["time"]},  # Same as model times
                   data_vars={"B": (("time", "site", "component"), b),
                              "E": (("time", "site", "component"), e)})
@@ -476,7 +474,7 @@ def calc_voltages(df_lines, ds_E):
                         "I": (("time", "line"), arr_delaunay / ((rho_line * df_lines["length"].values)[np.newaxis, :]))})
     return ds_E
 
-def generate_gic(mageDataPath, mageRunID, bezpyDataPath, bezpyFilename = 'USA_impedance_gridded_45per_0.25x0.25-SP2.dat', transmission_file = "transmission_line_objects.pkl"):
+def generate_gic(mageDataPath, mageRunID, bezpyDataPath, deltab_extension = "deltab", bezpyFilename = 'USA_impedance_gridded_45per_0.25x0.25-SP2.dat', transmission_file = "transmission_line_objects.pkl"):
     """
     Generates GIC estimates from MAGE simulation stored at mageDataPath
     
@@ -495,7 +493,7 @@ def generate_gic(mageDataPath, mageRunID, bezpyDataPath, bezpyFilename = 'USA_im
         mage_ds = xr.load_dataset(os.path.join(mageDataPath,"mage_data.nc"))
     except FileNotFoundError:
         # Create the data and save it
-        mage_ds = read_mage(os.path.join(mageDataPath,f"{mageRunID}.deltab.h5"))
+        mage_ds = read_mage(os.path.join(mageDataPath,f"{mageRunID}.{deltab_extension}.h5"))
         mage_mapping = create_impedance_mapping(model_sites_sorted, mage_ds)
         mage_ds = calc_e(mage_mapping, mage_ds, model_sites_sorted)
         mage_ds = calc_voltages(transmission_df, mage_ds)
@@ -597,9 +595,7 @@ def fill_mesh(data, grid):
     output[grid[2]] = data
     return output.reshape(grid[1].shape)
 
-def plot_quantity(ax, ds, transmission_df, grid,
-                  t=0, 
-                  quantity="B",
+def plot_quantity(ax, ds, transmission_df, grid, t=0, alpha=1, quantity="B",
                   B_norm = mpl.colors.Normalize(0, 300),
                   B_cmap = mpl.colormaps["viridis"],
                   E_norm = mpl.colors.Normalize(0, 1000),
@@ -631,8 +627,7 @@ def plot_quantity(ax, ds, transmission_df, grid,
 
     arr = ds[quantity].values
     arr = np.sqrt(arr[t, :, 0]**2 + arr[t, :, 1]**2)
-    mesh = ax.pcolormesh(grid[0], grid[1], fill_mesh(arr, grid),
-                         transform=proj_data, cmap=cmap, norm=norm, alpha=0.5)
+    mesh = ax.pcolormesh(grid[0], grid[1], fill_mesh(arr, grid),transform=proj_data, cmap=cmap, norm=norm, alpha=alpha)
     return mesh
 
 def update_quantity(coll, ds, gridx, gridy, 
@@ -659,9 +654,10 @@ def create_command_line_parser():
     nE = -1
     bezpypath = os.path.join(fdir, "bezpy-data")
     plotname = "gicsummary"
-    bnorm = [0, 300]
-    enorm = [0, 1000]
-    inorm = [0, 3]
+    title = None
+    bnorm = [1e0, 1e3]
+    enorm = [1e0, 1e3]
+    inorm = [1e-1, 1e1]
     MainS = """Creates a summary video of GIC proxies, magnetic perturbations, and induced electric field at the ground.
     NOTE: Requires bezpy impedance data to be downloaded (See https://github.com/greglucas/bezpy)
     NOTE: Assumes ground dB has been calculated using calcdb.x on simulation data.
@@ -674,10 +670,11 @@ def create_command_line_parser():
     parser.add_argument('-nS' ,type=int,metavar="Step-Start",default=nS,help="Starting step (default: %(default)s)")
     parser.add_argument('-nE' ,type=int,metavar="Step-End"  ,default=nE,help="Ending step   (default: %(default)s)")
     parser.add_argument('-bp',type=str,metavar="directory",default=bezpypath,help="Path to bezpy impedance data (default: %(default)s)")
-    parser.add_argument('-pn',type=str,metavar="runid",default=plotname,help="Output filename (default: %(default)s)")
-    parser.add_argument('-bnorm',type=list,metavar="runid",default=bnorm,help="Plot bounds for B (default: %(default)s)")
-    parser.add_argument('-enorm',type=list,metavar="runid",default=enorm,help="Plot bounds for E (default: %(default)s)")
-    parser.add_argument('-inorm',type=list,metavar="runid",default=inorm,help="Plot bounds for I (default: %(default)s)")
+    parser.add_argument('-pn',type=str,metavar="plotname",default=plotname,help="Output filename (default: %(default)s)")
+    parser.add_argument('-title',type=str,metavar="title",default=title,help="Plot title (default: %(default)s)")
+    parser.add_argument('-bnorm',type=list,metavar="bnorm",default=bnorm,help="Plot bounds for B (default: %(default)s)")
+    parser.add_argument('-enorm',type=list,metavar="bnorm",default=enorm,help="Plot bounds for E (default: %(default)s)")
+    parser.add_argument('-inorm',type=list,metavar="bnorm",default=inorm,help="Plot bounds for I (default: %(default)s)")
 
     return parser
 
@@ -693,12 +690,13 @@ def main():
     nS = args.nS
     nE = args.nE
     plotname = args.pn
+    title = args.title
     b_norm = args.bnorm
     e_norm = args.enorm
     i_norm = args.inorm
 
     # Generate the GIC proxies from a MAGE run
-    prime_mean_ds, prime_mean_metadata = el.generate_gic(
+    mage_ds, metadata_dict = generate_gic(
         mageDataPath = fdir,
         mageRunID = ftag,
         bezpyDataPath = bezpypath,
@@ -706,35 +704,33 @@ def main():
 
     feature_dict = prep_plot_objects() #Intializes countries, oceans, state borders, etc.
     # Create the plot bounds
-    bbox = (np.min(prime_mean_metadata['site_xys'][:, 0]), np.max(prime_mean_metadata['site_xys'][:, 0]),
-            np.min(prime_mean_metadata['site_xys'][:, 1]), np.max(prime_mean_metadata['site_xys'][:, 1]))
+    bbox = (np.min(metadata_dict['site_xys'][:, 0]), np.max(metadata_dict['site_xys'][:, 0]),
+            np.min(metadata_dict['site_xys'][:, 1]), np.max(metadata_dict['site_xys'][:, 1]))
     # Get the impedance grid
-    grid = init_grid(prime_mean_metadata['site_xys'])
+    grid = init_grid(metadata_dict['site_xys'])
 
     projection = ccrs.Mercator() #Plot projection style
-    fig, (ax_Bfield, ax_Efield, ax_gic) = plt.subplots(figsize=(8, 12),
-                                                    nrows=3,
-                                                    constrained_layout=True,
-                                                    subplot_kw=dict(projection=projection),
-                                                    dpi=300)
-
-    for ax in [ax_Bfield, ax_Efield, ax_gic]:
-        setup_axes(ax, feature_dict=feature_dict, bbox = bbox)
 
     for t in range(nS, nE):
-        model_name = "PRIME (Mean Driving)"
-        times = prime_mean_ds["time"].dt.strftime('%Y/%m/%d %H:%M').values
-        title = ax_Bfield.set_title(f"{model_name}\n{times[t]}")
+        fig, (ax_Bfield, ax_Efield, ax_gic) = plt.subplots(figsize=(8, 12), nrows=3, constrained_layout=True, subplot_kw=dict(projection=projection))
 
-        B_mesh = plot_quantity(ax_Bfield, prime_mean_ds, prime_mean_metadata['transmission_df'],
-                            grid, t = t, quantity = "B",
-                            B_norm = mpl.colors.Normalize(b_norm[0], b_norm[1]),)
-        E_mesh = plot_quantity(ax_Efield, prime_mean_ds, prime_mean_metadata['transmission_df'],
-                            grid, t = t, quantity = "E",
-                            E_norm = mpl.colors.Normalize(e_norm[0], e_norm[1]),)
-        I_coll = plot_quantity(ax_gic, prime_mean_ds, prime_mean_metadata['transmission_df'],
-                            grid, t = t, quantity = "I",
-                            I_norm = mpl.colors.Normalize(i_norm[0], i_norm[1]),)
+        # Default axes setup, with grey oceans and borders deemphasizes on power line panel for readability
+        setup_axes(ax_Bfield, feature_dict=feature_dict, bbox = bbox, oceancolor = 'gray')
+        setup_axes(ax_Efield, feature_dict=feature_dict, bbox = bbox, oceancolor = 'gray')
+        setup_axes(ax_gic, feature_dict=feature_dict, bbox = bbox, oceancolor = 'gray', statealpha=0.1, countryalpha=0.1)
+        times = mage_ds["time"].dt.strftime('%Y/%m/%d %H:%M').values
+        plot_title = f"{title}\n{times[t]}" if (title != None) else f"{times[t]}"
+        title_obj = ax_Bfield.set_title(plot_title)
+
+        B_mesh = plot_quantity(ax_Bfield, mage_ds, metadata_dict['transmission_df'],
+                               grid, t = t, quantity = "B",
+                               B_norm = mpl.colors.LogNorm(b_norm[0], b_norm[1]), alpha = 1)
+        E_mesh = plot_quantity(ax_Efield, mage_ds, metadata_dict['transmission_df'],
+                               grid, t = t, quantity = "E",
+                               E_norm = mpl.colors.LogNorm(e_norm[0], e_norm[1]), alpha = 1)
+        I_coll = plot_quantity(ax_gic, mage_ds, metadata_dict['transmission_df'],
+                               grid, t = t, quantity = "I",
+                               I_norm = mpl.colors.LogNorm(i_norm[0], i_norm[1]),)
 
         cbar = fig.colorbar(ax=ax_Bfield, mappable=B_mesh, orientation='vertical')
         cbar.set_label('Magnetic Field ($nT$)')
@@ -749,7 +745,8 @@ def main():
         fig.canvas.draw()
         fig.set_constrained_layout(False)
 
-        plt.savefig(os.path.join(fdir, odir, plotname+f".{t}.png"), dpi = 300)
+        plt.savefig(os.path.join(fdir, odir, plotname+f".{t:04d}.png"), dpi = 300)
+        plt.clf()
 
 
 if __name__ == "__main__":
