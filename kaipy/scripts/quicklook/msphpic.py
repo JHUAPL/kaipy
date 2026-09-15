@@ -25,7 +25,8 @@ import numpy as np
 import warnings
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 from multiprocessing import Pool
-from psutil import cpu_count
+import multiprocessing
+import tqdm
 
 # Import project-specific modules.
 from kaipy import cdaweb_utils
@@ -39,6 +40,7 @@ import kaipy.kaiTools as ktools
 import kaipy.kdefs as kdefs
 import kaipy.remix.remix as remix
 import kaipy.raiju.raijuViz as rv
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus_for_grid, imap_unordered_with_timeout
 
 # Program constants and defaults
 
@@ -230,9 +232,6 @@ def makePlot(i,spacecraft,nStp, args, varDict):
     imName = varDict.get('imName', None)
 
 
-    # Init figure
-    fig = plt.figure(figsize=figSz)
-
     # Disable some warning spam if not debug
     if not debug:
         warnings.filterwarnings("ignore", message="The input coordinates to pcolor are interpreted as cell centers.*")
@@ -249,6 +248,9 @@ def makePlot(i,spacecraft,nStp, args, varDict):
     # Skip this file if it already exists and we're not supposed to overwrite
     if not do_overwrite and os.path.exists(outPath) and do_vid:
         return
+
+    # Init figure
+    fig = plt.figure(figsize=figSz)
 
     # Open remix data if available.
     if doMIX:
@@ -405,6 +407,11 @@ def makePlot(i,spacecraft,nStp, args, varDict):
 
     # Save the plot to a file.
     kv.savePic(outPath, bLenX=45)
+    plt.close(fig)
+
+
+def makePlot_wrapper(args_tuple):
+    return makePlot(*args_tuple)
 
 
 def main():
@@ -573,14 +580,51 @@ def main():
                 'imName': imName
             }
             # Make list of parallel arguments
-            ag = ((i,spacecraft,nStp, args, varDict) for i, nStp in enumerate(sIds) )
-            # Check we're not exceeding cpu_count on computer
-            ncpus = min(int(ncpus),cpu_count(logical=False))
-            print('Doing multithreading on ',ncpus,' threads')
-            # Do parallel job
-            with Pool(processes=ncpus) as pl:
-                pl.starmap(makePlot,ag)
-            print("Done making all the images. Go to mixVid folder")
+            ag = [(i, spacecraft, nStp, args, varDict) for i, nStp in enumerate(sIds)]
+            # Cap at what this job's CPU affinity mask actually allows (the
+            # real allocation on whatever node it landed on -- see
+            # allocated_cpu_count's docstring), then further cap by
+            # estimated available memory.
+            ncpus = min(int(ncpus), allocated_cpu_count())
+            ncpus = estimate_safe_ncpus_for_grid(ncpus, gsph.Ni * gsph.Nj * gsph.Nk)
+            print('Doing multithreading on', ncpus, 'threads')
+            with Pool(processes=ncpus, maxtasksperchild=1) as pl:
+                try:
+                    for f in tqdm.tqdm(imap_unordered_with_timeout(pl, makePlot_wrapper, ag), total=len(ag)):
+                        f  # No need for f.result(), just iterate to trigger exceptions
+                except KeyboardInterrupt:
+                    print("Interrupted by user. Terminating worker pool...")
+                    pl.terminate()
+                    pl.join()
+                    return
+                except multiprocessing.TimeoutError:
+                    print(
+                        "A worker did not return a result in time -- it was likely "
+                        "killed (e.g. out of memory) partway through a frame. Try "
+                        "again with a lower -ncpus. Terminating worker pool..."
+                    )
+                    pl.terminate()
+                    pl.join()
+                    raise
+                except RuntimeError as e:
+                    # Python 3.12 can raise this while unwinding
+                    # multiprocessing iterator state during Ctrl-C.
+                    if str(e) == 'release unlocked lock':
+                        print("Interrupted during pool shutdown. Worker pool terminated.")
+                        pl.terminate()
+                        pl.join()
+                        return
+                    print(f"Runtime error in worker process: {e}")
+                    pl.terminate()
+                    pl.join()
+                    raise
+                except Exception as e:
+                    print(f"Error in worker process: {e}")
+                    pl.terminate()
+                    pl.join()
+                    raise  # Optionally re-raise to stop the script
+                pl.terminate()
+            print("Done making all the images. Go to msphVid folder")
 
 if __name__ == "__main__":
     main()

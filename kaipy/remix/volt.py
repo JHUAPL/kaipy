@@ -283,7 +283,8 @@ class volt(collections.abc.Mapping):
 	def _finalize_joule(self):
 		self.variables['joule']['data'] = self.joule() * 1.e3
 
-	def plot(self, varname, contour_step=10., min_lat=45., gs=None, doCB=True, doCBVert=True, hemisphere=None):
+	def plot(self, varname, contour_step=15., min_lat=45., gs=None,
+			 doCB=True, doCBVert=True, hemisphere=None):
 		"""
 		Plot the specified Volt variable on a polar grid for the currently
 		selected hemisphere.
@@ -291,8 +292,8 @@ class volt(collections.abc.Mapping):
 		Args:
 			varname (str): One of 'potential', 'current', 'sigmap', 'sigmah', 'joule'.
 			contour_step (float): Spacing in kV between overplotted potential
-				contours on the 'current' panel. Levels are always symmetric
-				about, and include, zero (see kaipy.remix._gridutils.contour_levels).
+				contours on the 'current' panel -- see
+				kaipy.remix._gridutils.plot_polar_field/contour_levels.
 			min_lat (float): Lowest latitude (in degrees) to show; crops the
 				plotted view (grid circles/axis limit) without slicing the
 				underlying data, which always covers the full hemisphere (Volt's
@@ -351,14 +352,19 @@ class volt(collections.abc.Mapping):
 			ax = fig.add_subplot(polar=True)
 
 		potential = None
+		potential_vmin = potential_vmax = None
 		if varname == 'current':
 			self._ensure_var('potential')
 			potential = self.variables['potential']['data']
+			potential_vmin = self.variables['potential']['min']
+			potential_vmax = self.variables['potential']['max']
 
 		plot_polar_field(
 			ax, r, theta, data, vmin, vmax, cmaps[varname], cblabels[varname],
-			contour_step=contour_step, doCB=doCB, doCBVert=doCBVert,
-			format_str='%.1f', potential=potential, min_lat=min_lat,
+			contour_step=contour_step,
+			doCB=doCB, doCBVert=doCBVert,
+			format_str='%.1f', potential=potential,
+			potential_vmin=potential_vmin, potential_vmax=potential_vmax, min_lat=min_lat,
 		)
 
 		return ax

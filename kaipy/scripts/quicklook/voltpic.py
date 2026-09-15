@@ -126,9 +126,11 @@ def create_command_line_parser():
              "'Auroral type' field as the mono(>2)/diffuse(<=2) discriminant (default: %%(default)s)"
     )
     parser.add_argument(
-        '-cstep', type=int, metavar="cstep", default=10, choices=[5, 10],
-        help="Spacing in kV between overplotted potential contours; always symmetric about, "
-             "and including, zero (default: %%(default)s)"
+        '-cstep', type=float, metavar="cstep", default=15.,
+        help="Spacing in kV between overplotted potential contours; symmetric about zero but "
+             "offset by half a step so no level falls exactly at zero, and doubled automatically "
+             "if the potential is unusually large so contours don't pile up. Raise or lower this "
+             "depending on activity level (default: %%(default)s)"
     )
     parser.add_argument(
         '-minlat', type=float, metavar="minlat", default=45.,

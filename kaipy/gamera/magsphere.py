@@ -214,33 +214,34 @@ class GamsphPipe(GameraPipe):
 			ku2 = numGhost + Nk4
 			kl1 = numGhost + 3 * Nk4 - 1
 			kl2 = numGhost + 3 * Nk4
-		Nr = self.Ni
-		Np = 2 * self.Nj
-		Qk = np.zeros((Nr, Np))
-		for j in range(Np):
-			if j >= self.Nj:
-				# Lower half plane
-				jp = Np - j - 1
-				Qk[:, j] = 0.5 * (Q[:, jp, kl1] + Q[:, jp, kl2])
-			else:
-				jp = j
-				Qk[:, j] = 0.5 * (Q[:, jp, ku1] + Q[:, jp, ku2])
+		# Upper half plane: output columns [0, Nj) map directly to jp = j.
+		# Lower half plane: output columns [Nj, 2*Nj) map to jp = 2*Nj-j-1,
+		# i.e. the same jp range but mirrored -- hence the [:, ::-1] below.
+		upper = 0.5 * (Q[:, :self.Nj, ku1] + Q[:, :self.Nj, ku2])
+		lower = 0.5 * (Q[:, :self.Nj, kl1] + Q[:, :self.Nj, kl2])
+		Qk = np.concatenate([upper, lower[:, ::-1]], axis=1)
 
 		return Qk
 	
 	#Standard equatorial dbz (in nT)
-	def DelBz(self, s0=0):
+	def DelBz(self, s0=0, Bz=None):
 		"""
 		Calculate the change in Bz.
 
 		Args:
 			s0 (float): The value of s0 (default: 0).
+			Bz (numpy.ndarray, optional): Already-read equatorial Bz slice
+				(e.g. from a prior EggSlice("Bz", s0) call) to reuse instead
+				of reading it from disk again. Must be what
+				EggSlice("Bz", s0) would return for the same s0. Default
+				(None): read it here, as before.
 
 		Returns:
 			dbz (numpy.ndarray): The change in Bz.
 
 		"""
-		Bz = self.EggSlice("Bz", s0)  # Unscaled
+		if Bz is None:
+			Bz = self.EggSlice("Bz", s0)  # Unscaled
 
 		dbz = Bz * self.bScl - self.BzD
 		return dbz

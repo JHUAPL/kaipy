@@ -314,7 +314,8 @@ class dk(collections.abc.Mapping):
 		SigmaP = self.variables['sigmap']['data']
 		return SigmaP * (etheta ** 2 + ephi ** 2)
 
-	def plot(self, varname, contour_step=10., min_lat=45., gs=None, doCB=True, doCBVert=True, doMNDF=False, hemisphere=None):
+	def plot(self, varname, contour_step=15., min_lat=45., gs=None,
+			 doCB=True, doCBVert=True, doMNDF=False, hemisphere=None):
 		"""
 		Plot the specified DK variable on a polar grid for the currently
 		selected hemisphere.
@@ -323,8 +324,8 @@ class dk(collections.abc.Mapping):
 			varname (str): One of 'current', 'sigmap', 'sigmah', 'energy',
 				'flux', 'eflux', 'joule'.
 			contour_step (float): Spacing in kV between overplotted potential
-				contours on the 'current' panel. Levels are always symmetric
-				about, and include, zero (see kaipy.remix._gridutils.contour_levels).
+				contours on the 'current' panel -- see
+				kaipy.remix._gridutils.plot_polar_field/contour_levels.
 			min_lat (float): Lowest latitude (in degrees) to show; crops the
 				plotted view (grid circles/axis limit) without slicing the
 				underlying data, which always covers the full hemisphere (DK's
@@ -426,14 +427,19 @@ class dk(collections.abc.Mapping):
 			ax = fig.add_subplot(polar=True)
 
 		potential = None
+		potential_vmin = potential_vmax = None
 		if varname == 'current':
 			self._ensure_var('potential')
 			potential = self.variables['potential']['data']
+			potential_vmin = self.variables['potential']['min']
+			potential_vmax = self.variables['potential']['max']
 
 		plot_polar_field(
 			ax, r, theta, data, vmin, vmax, cmap, cblabels[varname],
-			contour_step=contour_step, doCB=doCB, doCBVert=doCBVert,
+			contour_step=contour_step,
+			doCB=doCB, doCBVert=doCBVert,
 			format_str=format_strs[varname], potential=potential,
+			potential_vmin=potential_vmin, potential_vmax=potential_vmax,
 			norm=norm, cbtick_abs=cbtick_abs, mono_diffuse_max=mono_diffuse_max,
 			min_lat=min_lat,
 		)

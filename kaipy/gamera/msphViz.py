@@ -441,7 +441,7 @@ def PlotEqB(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True, doBz=Fa
 	if (doBz):
 		Ax.pcolormesh(gsph.xxi, gsph.yyi, Bz, cmap=bzCM, norm=vBZ)
 	else:
-		dbz = gsph.DelBz(nStp)
+		dbz = gsph.DelBz(nStp, Bz=Bz)
 		Ax.pcolormesh(gsph.xxi, gsph.yyi, dbz, cmap=dbCM, norm=vDB)
 
 	Ax.contour(kv.reWrap(gsph.xxc), kv.reWrap(gsph.yyc), kv.reWrap(Bz), [0.0], colors=bz0Col, linewidths=cLW)
@@ -528,17 +528,13 @@ def PlotJyXZ(gsph, nStp, xyBds, Ax, AxCB=None, jScl=None, doDeco=True):
 		jScl = 1.0
 	vJ = kv.genNorm(jMax)
 	jCMap = "PRGn"
-	Nc = 15
-	cVals = np.linspace(-jMax, jMax, Nc)
 
 	if AxCB is not None:
 		AxCB.clear()
 		kv.genCB(AxCB, vJ, "Jy [nA/m2]", cM=jCMap)
 	Q = jScl * gsph.EggSlice("Jy", nStp, doEq=False)
 	# Zero out first shell b/c bad derivative
-	print(Q.shape)
 	Q[0:2, :] = 0.0
-	# Ax.contour(kv.reWrap(gsph.xxc), kv.reWrap(gsph.yyc), kv.reWrap(Q), cVals, norm=vJ, cmap=jCMap, linewidths=cLW)
 	Ax.pcolormesh(gsph.xxi, gsph.yyi, Q, norm=vJ, cmap=jCMap)
 	kv.SetAx(xyBds, Ax)
 	if doDeco:
@@ -589,8 +585,12 @@ def PlotEqEphi(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True):
 	Ey = (Vx * Bz - Vz * Bx) * 0.001
 	Ez = -(Vx * By - Vy * Bx) * 0.001
 
-	# coordinate transform
-	ppc = np.arctan2(gsph.yyc, gsph.xxc)
+	# coordinate transform (xxc/yyc are the static grid, unchanged across
+	# steps of a run, so this is cached on gsph after the first call
+	# instead of being recomputed every frame)
+	if not hasattr(gsph, '_ppc_eq'):
+		gsph._ppc_eq = np.arctan2(gsph.yyc, gsph.xxc)
+	ppc = gsph._ppc_eq
 	theta = np.pi  # eq plane
 	Er, Et, Ep = kt.xyz2rtp(ppc, theta, Ex, Ey, Ez)
 
