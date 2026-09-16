@@ -24,9 +24,9 @@ from tqdm import tqdm
 import madrigalWeb.madrigalWeb as mw
 
 ######### Try to generalize from here downwards
-runPath = '/glade/u/home/phamkh/scratch_de/kalpesh/Oct24_GTR5/'
+runPath = '/glade/u/home/phamkh/scratch_de/mike_lundquist/'
 runName = 'geospace'
-runTitle  = 'Oct24_GTR5'
+runTitle  = 'Nov2024'
 
 # Can specify t0 and t1 as strings in the format 'YYYY-MM-DD-HH-MM-SS'
 # If None, will use the first and last time in the simulation data
