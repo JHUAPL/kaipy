@@ -154,8 +154,14 @@ def getMask(s5, dom="ACTIVE"):
     return mask
 
 
-def getMask_cornerByCellCondition(s5, condition):
-    Ni, Nj = getVar(s5.file,'X').shape
+def getMask_cornerByCellCondition(condition):
+    """
+    condition: cell-centered boolean array (shape Ni,Nj) marking which
+        cells are "good". The corner grid is one bigger in each direction
+        (Ni+1,Nj+1); its shape is derived from `condition`'s own shape
+        instead of a redundant disk read of the grid.
+    """
+    Ni, Nj = condition.shape[0] + 1, condition.shape[1] + 1
     is_active = condition
     # True = good point while we do our operations, convert to true np.mask meaning on return
     mask_corner = np.full((Ni,Nj),False)

@@ -65,10 +65,11 @@ def plotXYMin(Ax: plt.Axes, xmin: np.ndarray, ymin: np.ndarray, var: np.ndarray,
     """ Simple plot function to show xy bmin projection
         If xBnds or yBnds is not none, it will use x or y bnds and rescale the other so that aspect ratio is 1
     """
-    if (type(xmin)==np.ma.core.MaskedArray):
-        mp = Ax.pcolor(xmin, ymin, var, norm=norm, cmap=cmap, shading=shading, rasterized=True)
-    else:
-        mp = Ax.pcolormesh(xmin, ymin, var, norm=norm, cmap=cmap, shading=shading, rasterized=True)
+    # pcolormesh handles masked `var` natively (every caller passes an
+    # unmasked xmin/ymin coordinate grid with a masked data array), and is
+    # substantially faster than pcolor, which builds an explicit per-quad
+    # PolyCollection.
+    mp = Ax.pcolormesh(xmin, ymin, var, norm=norm, cmap=cmap, shading=shading, rasterized=True)
     if alpha_grid > 0:
         Ax.grid(alpha=alpha_grid)
 
@@ -99,7 +100,6 @@ def drawGrid(ax, X, Y, color='slategrey', linewidth='0.15', alpha=0.8, mask=None
 def plotInset(ax: plt.Axes, raiI: ru.RAIJUInfo, stepStr: str, norm_press: mpl.colors.Normalize, ax_gam = None) -> list:
     import h5py as h5
     f5 = h5.File(raiI.fname)
-    rai_idx = raiI.stepStrs.index(stepStr)
     s5 = f5[stepStr]
 
     idx_psph = ru.spcIdx(raiI.species, ru.flavs_s["PSPH"])
@@ -110,7 +110,7 @@ def plotInset(ax: plt.Axes, raiI: ru.RAIJUInfo, stepStr: str, norm_press: mpl.co
     ymcc = kt.to_center2D(ymin)
     active = ru.getVar(s5, 'active')
     mask_cc = active != ru.domain['ACTIVE']
-    mask_corner = ru.getMask_cornerByCellCondition(s5, active == ru.domain['ACTIVE'])
+    mask_corner = ru.getMask_cornerByCellCondition(active == ru.domain['ACTIVE'])
     press_tot = ru.getVar(s5,'Pressure',mask=mask_cc,broadcast_dims=(2,))[:,:,0]  # Bulk
     density_psph = ru.getVar(s5,'Density',mask=mask_cc,broadcast_dims=(2,))[:,:,idx_psph+1]  # +1 to account for bulk at idx 0
 
@@ -147,4 +147,5 @@ def plotInset(ax: plt.Axes, raiI: ru.RAIJUInfo, stepStr: str, norm_press: mpl.co
         ax.contour(    xmcc, ymcc, active, levels=[ru.domain['ACTIVE']-0.5],colors='orange',linewidths=0.5,alpha=1.0)
         #ax.contour(xmin,ymin,mask_corner.astype(int),levels=[0], colors='orange',linewidths=0.5,alpha=1.0)
 
+    f5.close()
     return inset_bnds

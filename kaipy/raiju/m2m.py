@@ -242,8 +242,6 @@ def checkMom2Mom_step(raiI: ru.RAIJUInfo, s5: h5.Group,
 
 def checkMom2Mom_summary(raiI:ru.RAIJUInfo, ut_start:datetime.datetime=None, ut_end:datetime.datetime=None, stride_minutes:float=5):
 
-    f5 = h5.File(raiI.fname,'r')
-
     if ut_start is None:
         iStart = 0
     else:
@@ -267,16 +265,17 @@ def checkMom2Mom_summary(raiI:ru.RAIJUInfo, ut_start:datetime.datetime=None, ut_
     max_D = np.zeros(Nt)
     avg_D = np.zeros(Nt)
 
-    for i, iRai in enumerate(tqdm(range(iStart,iEnd,iStep))):
-        s5 = f5[raiI.stepStrs[iRai]]
-        m2m = checkMom2Mom_step(raiI,s5,spcID="HOTP")
-        timeArr[i] = raiI.UTs[iRai]
-        min_P[i] = np.min(m2m.frac_P)
-        max_P[i] = np.max(m2m.frac_P)
-        avg_P[i] = np.average(m2m.frac_P)
-        min_D[i] = np.min(m2m.frac_D)
-        max_D[i] = np.max(m2m.frac_D)
-        avg_D[i] = np.average(m2m.frac_D)
+    with h5.File(raiI.fname,'r') as f5:
+        for i, iRai in enumerate(tqdm(range(iStart,iEnd,iStep))):
+            s5 = f5[raiI.stepStrs[iRai]]
+            m2m = checkMom2Mom_step(raiI,s5,spcID="HOTP")
+            timeArr[i] = raiI.UTs[iRai]
+            min_P[i] = np.min(m2m.frac_P)
+            max_P[i] = np.max(m2m.frac_P)
+            avg_P[i] = np.average(m2m.frac_P)
+            min_D[i] = np.min(m2m.frac_D)
+            max_D[i] = np.max(m2m.frac_D)
+            avg_D[i] = np.average(m2m.frac_D)
 
     clr_P = "red"
     clr_D = "blue"
@@ -328,18 +327,18 @@ def main(config=None):
         checkMom2Mom_summary(raiI,config['ut_start'],config['ut_end'],config['del_min'])
     if config['mode']=="step":
         iUT = np.argmin(np.abs(raiI.UTs - config['ut_end']))
-        f5 = h5.File(raiI.fname, 'r')
-        s5 = f5[raiI.stepStrs[iUT]]
-        checkMom2Mom_step(raiI, s5, doConsoleIO=True,doPlot=True)
+        with h5.File(raiI.fname, 'r') as f5:
+            s5 = f5[raiI.stepStrs[iUT]]
+            checkMom2Mom_step(raiI, s5, doConsoleIO=True,doPlot=True)
     if config['mode']=="point":
         iUT = np.argmin(np.abs(raiI.UTs - config['ut_end']))
-        f5 = h5.File(raiI.fname, 'r')
-        s5 = f5[raiI.stepStrs[iUT]]
-        phicc = kt.to_center1D(ru.getVar(f5,'Y')[0,:])*180/np.pi
-        iPhi = np.argmin(np.abs(phicc - config['phi0']))
-        active = ru.getVar(s5,'active')[:,iPhi]
-        iColat = np.argmin(np.abs(active - ru.domain['BUFFER']))
-        checkMom2Mom_pnt(raiI, s5, iColat, iPhi,spcID="HOTP",doIntenPlot=True,doConsoleIO=True)
+        with h5.File(raiI.fname, 'r') as f5:
+            s5 = f5[raiI.stepStrs[iUT]]
+            phicc = kt.to_center1D(ru.getVar(f5,'Y')[0,:])*180/np.pi
+            iPhi = np.argmin(np.abs(phicc - config['phi0']))
+            active = ru.getVar(s5,'active')[:,iPhi]
+            iColat = np.argmin(np.abs(active - ru.domain['BUFFER']))
+            checkMom2Mom_pnt(raiI, s5, iColat, iPhi,spcID="HOTP",doIntenPlot=True,doConsoleIO=True)
     
 
 if __name__=="__main__":

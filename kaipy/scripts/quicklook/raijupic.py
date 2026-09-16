@@ -5,6 +5,7 @@ import os
 import argparse
 import sys
 import datetime
+import logging
 
 # Import supplemental modules.
 import h5py as h5
@@ -14,7 +15,16 @@ import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 import cmasher as cmr
 import tqdm
-from multiprocessing import Pool, cpu_count
+from multiprocessing import Pool
+import multiprocessing
+
+# eqBnds below is intentionally not square (e.g. [-15,10,-10,10]), which
+# combined with plotXYMin's equal-aspect/adjustable='datalim' axis setup
+# always requires matplotlib to widen one of the requested limits to keep
+# a 1:1 aspect ratio. That's expected/harmless (the plotted view is still
+# correct), but matplotlib logs it via its own logger rather than
+# `warnings.warn`, so it isn't suppressible via warnings.filterwarnings.
+logging.getLogger('matplotlib.axes._base').setLevel(logging.ERROR)
 
 # Import project-specific modules.
 import kaipy.kaiTools as kt
@@ -22,6 +32,7 @@ import kaipy.kaiViz as kv
 import kaipy.kaiH5 as kh5
 import kaipy.raiju.raijuUtils as ru
 import kaipy.raiju.raijuViz as rv
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus_for_grid, imap_unordered_with_timeout
 
 
 # Program constants and defaults
@@ -31,7 +42,7 @@ description = """Creates simple multi-panel RAIJU figure MAGE run.
 
 # Default identifier for results to read.
 default_runid = "msphere"
-default_vidOut = "qkRaijuVid"
+default_vidOut = "raijuVid"
 default_step = -1
 default_ut = -1
 default_nStride = 10
@@ -140,15 +151,12 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
     norm_diff_bvol = kv.genNorm(-1e2,1e2,doSymLog=True)
     norm_ent  = kv.genNorm(1e-4,0.5,doLog=True)
     norm_wimag = kv.genNorm(0,1,doLog=False)
-    norm_bMin = kv.genNorm(0.1,1000,doLog=True)
     norm_Tb = kv.genNorm(0,180,doLog=False)
 
     cmap_diff = 'RdBu_r'
     cmap_press = cmr.lilac
     cmap_bvol = cmr.dusk
     cmap_ent = 'gist_earth'
-
-    tickIn_pad = -15
 
     nRows = 4
     nCols = 4
@@ -222,11 +230,18 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
         mask_corner = topo==ru.topo['OPEN']
         press_all = ru.getVar(s5,'Pressure',mask=mask_cc,broadcast_dims=(2,))
         den_all   = ru.getVar(s5,'Density'  ,mask=mask_cc,broadcast_dims=(2,))
-        tBounce = ru.getVar(s5,'Tbounce',mask=mask_cc)
+        tBounce = ru.getVar(s5,'Tbounce',mask=mask_corner)
         vaFrac  = ru.getVar(s5,'vaFrac',mask=mask_corner)
-        pstd_rc  = ru.getVar(s5,'Pstd_in',mask=mask_cc,broadcast_dims=(2,))[:,:,0]
-        bMin  = ru.getVar(s5,'bminZ',mask=mask_corner)
         bVol    = ru.getVar(s5,'bVol'   ,mask=mask_corner)
+        # tBounce/vaFrac/bVol are all corner-shaped (like xmin/ymin), but
+        # plotXYMin's pcolormesh needs its var one cell-size smaller than
+        # xmin/ymin to recognize them as explicit cell edges; passing an
+        # equal-shape var instead makes it infer edges from these
+        # (non-monotonic, curvilinear bmin-footpoint) coordinates treated
+        # as cell centers, which triggers a matplotlib warning and is a
+        # less robust edge computation.
+        tBounce_cc = kt.to_center2D(tBounce)
+        vaFrac_cc = kt.to_center2D(vaFrac)
         bVol_cc = kt.to_center2D(bVol)
 
         pot_corot = ru.getVar(s5, 'pot_corot', mask=mask_corner)
@@ -263,16 +278,9 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
         rv.plotXYMin(axCol[2], xmin, ymin, entropy,norm=norm_ent ,bnds=eqBnds,cmap=cmap_ent)
 
         axCol = axs[3]
-        rv.plotXYMin(axCol[1], xmin, ymin, vaFrac,norm=norm_wimag,bnds=eqBnds)
-        #axCol[1].contour(xmin, ymin, vaFrac, levels=np.arange(0,1.1,0.1),colors='black',alpha=0.4)
-        #axCol[1].contour(xmin, ymin, bMin, levels=[5,10], colors='black', alpha=0.4)
-        #axCol[1].contour(xmincc, ymincc, pstd_rc, levels=[0.5], colors='black', alpha=0.4)
+        rv.plotXYMin(axCol[1], xmin, ymin, vaFrac_cc,norm=norm_wimag,bnds=eqBnds)
         axCol[1].contour(xmincc,ymincc,active,levels=[0.5],colors='orange')
-        rv.plotXYMin(axCol[2], xmin, ymin, tBounce,norm=norm_Tb,bnds=eqBnds)
-        #axCol[1].tick_params(axis="x",direction="in", pad=tickIn_pad)
-        #axCol[2].tick_params(axis="x",direction="in", pad=tickIn_pad)
-        #axCol[1].yaxis.set_major_formatter(mtk.NullFormatter())
-        #axCol[2].yaxis.set_major_formatter(mtk.NullFormatter())
+        rv.plotXYMin(axCol[2], xmin, ymin, tBounce_cc,norm=norm_Tb,bnds=eqBnds)
 
     # Add Branch and Hash info
     if not config['noHash']:
@@ -287,11 +295,15 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
         outdir = config['vidOut']
         kh5.CheckDirOrMake(outdir)
         fillPlots(nPlt)
-        fname = "vid.{:>04d}.png".format(iPlt)
+        fname = "raijupic.{:>04d}.png".format(iPlt)
         kv.savePic(os.path.join(outdir, fname))
 
     # Clean up
+    f5.close()
     plt.close()
+
+def plot_frame_wrapper(args_tuple):
+    return plot_frame(*args_tuple)
 
 def makeSuperPlot(raiI, config):
 
@@ -309,12 +321,55 @@ def makeSuperPlot(raiI, config):
     os.makedirs(config['vidOut'], exist_ok=True)
     frame_indices = list(range(config['nStart'], config['nPlt'], config['nStride']))
     frame_pairs = list(enumerate(frame_indices))
-    nCPU = config.get("nCPU", cpu_count()*2)
 
     args_list = [((idx, frame_idx), raiI, config) for idx, frame_idx in frame_pairs]
 
-    with Pool(processes=nCPU) as pool:
-        list(tqdm.tqdm(pool.starmap(plot_frame, args_list), total=len(args_list)))
+    # Cap at what this job's CPU affinity mask actually allows (the real
+    # allocation on whatever node it landed on -- see
+    # allocated_cpu_count's docstring), then further cap by estimated
+    # available memory.
+    ncpus = min(int(config.get("nCPU", 1)), allocated_cpu_count())
+    ncpus = estimate_safe_ncpus_for_grid(ncpus, raiI.Ni * raiI.Nj)
+    print('Doing multithreading on', ncpus, 'threads')
+
+    with Pool(processes=ncpus, maxtasksperchild=1) as pool:
+        try:
+            for f in tqdm.tqdm(imap_unordered_with_timeout(pool, plot_frame_wrapper, args_list), total=len(args_list)):
+                f  # No need for f.result(), just iterate to trigger exceptions
+        except KeyboardInterrupt:
+            print("Interrupted by user. Terminating worker pool...")
+            pool.terminate()
+            pool.join()
+            return
+        except multiprocessing.TimeoutError:
+            print(
+                "A worker did not return a result in time -- it was likely "
+                "killed (e.g. out of memory) partway through a frame. Try "
+                "again with a lower -ncpus. Terminating worker pool..."
+            )
+            pool.terminate()
+            pool.join()
+            raise
+        except RuntimeError as e:
+            # Python 3.12 can raise this while unwinding multiprocessing
+            # iterator state during Ctrl-C.
+            if str(e) == 'release unlocked lock':
+                print("Interrupted during pool shutdown. Worker pool terminated.")
+                pool.terminate()
+                pool.join()
+                return
+            print(f"Runtime error in worker process: {e}")
+            pool.terminate()
+            pool.join()
+            raise
+        except Exception as e:
+            print(f"Error in worker process: {e}")
+            pool.terminate()
+            pool.join()
+            raise
+        pool.terminate()
+
+    print("Done making all the images.")
 
 def main():
     """Main function to run the script."""
