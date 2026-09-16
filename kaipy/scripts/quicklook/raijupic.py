@@ -232,7 +232,7 @@ def plot_frame(pairs,varDict, config):
     norm_dBz = kv.genNorm(mviz.dbMax)
     norm_ent  = kv.genNorm(1e-4,0.3,doLog=False)
     norm_wimag = kv.genNorm(0,1,doLog=False)
-    norm_srcDT = kv.genNorm(5, 40, doLog=False)
+    norm_srcDT = kv.genNorm(5, 80, doLog=False)
     norm_Tb = kv.genNorm(0,180,doLog=False)
 
     cmap_diff = 'RdBu_r'
@@ -317,8 +317,11 @@ def plot_frame(pairs,varDict, config):
             zmin = ru.getVar(s5,'zmin')
             rmin = np.sqrt(xmin**2 + ymin**2)
             rad = np.linalg.norm(np.array((xmin, ymin, zmin)), axis=0)
-            xmin_plot = np.ma.masked_where(rmin == 0, xmin*rad/rmin)
-            ymin_plot = np.ma.masked_where(rmin == 0, ymin*rad/rmin)
+            #xmin_plot = np.ma.masked_where(rmin == 0, xmin*rad/rmin)
+            #ymin_plot = np.ma.masked_where(rmin == 0, ymin*rad/rmin)
+            rmin[rmin==0] = 1
+            xmin_plot = xmin*rad/rmin
+            ymin_plot = ymin*rad/rmin
             xmincc_plot = kt.to_center2D(xmin_plot)
             ymincc_plot = kt.to_center2D(ymin_plot)
 
@@ -370,7 +373,7 @@ def plot_frame(pairs,varDict, config):
         temp_e = np.ma.masked_where(tempMask_e, 6.25*press_e/den_e)
 
         def plotActiveContour(ax):
-            ax.contour(xmincc_plot,ymincc_plot,active,levels=[0.5],colors='orange', linewidth=0.8, alpha=0.75)
+            ax.contour(xmincc_plot,ymincc_plot,active,levels=[0.5],colors='orange', linewidths=0.8, alpha=0.75)
 
 
         axCol = axs[0]
@@ -401,11 +404,11 @@ def plot_frame(pairs,varDict, config):
         axCol = axs[3]
 
         if config['doGam'] and doGam_step:
-            Bz = mviz.PlotEqB(gampp, iUT_gam, eqBnds, axCol[1], AxCB=None, doDeco=False, doBz=False)
+            Bz = mviz.PlotEqB(gampp, iUT_gam, eqBnds, axCol[1], AxCB=None, doDeco=False, doBz=False, doVerb=False)
             kv.addEarth2D(ax=axCol[1])
             axCol[1].grid(alpha=0.25)
 
-            srcDT = gampp.EggSlice("SrcDT", iUT_gam, doEq=True)
+            srcDT = gampp.EggSlice("SrcDT", iUT_gam, doEq=True, doVerb=False)
             axCol[2].pcolormesh(gampp.xxi, gampp.yyi, srcDT, cmap=cmap_srcDT, norm=norm_srcDT)
             kv.addEarth2D(ax=axCol[2])
             kv.SetAx(eqBnds, axCol[2])

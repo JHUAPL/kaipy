@@ -405,7 +405,7 @@ def CalcTotalErrRel(gsphP, gsphO, nStp, fieldNames, doVerb=True, meanAxis=None):
 	return np.mean(dataRel, axis=meanAxis)
 
 #Plot equatorial field
-def PlotEqB(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True, doBz=False):
+def PlotEqB(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True, doBz=False, doVerb=True):
 	"""
 	Plot the equatorial magnetic field.
 
@@ -437,7 +437,7 @@ def PlotEqB(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True, doBz=Fa
 	if (doClear):
 		Ax.clear()
 
-	Bz = gsph.EggSlice("Bz", nStp, doEq=True)
+	Bz = gsph.EggSlice("Bz", nStp, doEq=True, doVerb=doVerb)
 	if (doBz):
 		Ax.pcolormesh(gsph.xxi, gsph.yyi, Bz, cmap=bzCM, norm=vBZ)
 	else:
