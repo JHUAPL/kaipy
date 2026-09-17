@@ -415,7 +415,7 @@ def plot_frame(pairs,varDict, config):
             axCol[2].grid(alpha=0.25)
         else:
             rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, bVol_cc,norm=norm_bvol,bnds=eqBnds,cmap=cmap_bvol)
-            rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, vaFrac,norm=norm_wimag,bnds=eqBnds)
+            rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, vaFrac_cc,norm=norm_wimag,bnds=eqBnds)
         lvls_bVol = np.logspace(-3,1,15)
         axCol[1].contour(xmin_plot, ymin_plot, bVol, levels=lvls_bVol, colors='green',linewidths=0.5, alpha=0.45)
         plotActiveContour(axCol[1])
