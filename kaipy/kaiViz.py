@@ -87,14 +87,6 @@ from kaipy.kdefs import *
 #---------------------------------
 #Matplotlib helpers
 
-def get_imagemagick_cmd():
-    if shutil.which("magick"):
-        return "magick"
-    elif shutil.which("convert"):
-        return "convert"
-    else:
-        raise RuntimeError("ImageMagick not found")
-
 def SetAx(xyBds=[-1, 1, -1, 1], ax=None, Adj='box'):
     """Set axis plot bounds and aspect ratio.
 
@@ -258,8 +250,11 @@ def reWrap(V):
     Vp[:, -1] = V[:, 0]
     return Vp
 
-#Image files
-#Wrapper to save (and trim) figure
+import os
+from PIL import Image, ImageChops
+
+# Image files
+# Wrapper to save (and trim) figure
 def savePic(fOut, dpiQ=300, doTrim=True, bLenX=20, bLenY=None, doClose=False, doEps=False, saveFigure=None):
     """
     Optimized savePic that uses Matplotlib's native tight-bbox engine to 
@@ -279,6 +274,10 @@ def savePic(fOut, dpiQ=300, doTrim=True, bLenX=20, bLenY=None, doClose=False, do
             plt.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
         else:
             saveFigure.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
+            #'tight' bbox output size depends on content, so dimensions can come
+            #out odd. Video encoders (libx264/yuv420p) require even width/height,
+            #so enforce even sizing here (trimFig isn't called in this path).
+            forceEvenSize(fOut)
 
     if doClose:
         if saveFigure is None:
@@ -287,8 +286,36 @@ def savePic(fOut, dpiQ=300, doTrim=True, bLenX=20, bLenY=None, doClose=False, do
             plt.close(saveFigure)
 
 
-#Use imagemagick to trim whitespace off figure
-#doEven: Guarantee even number of pixels in X/Y
+def forceEvenSize(fName):
+    """
+    Ensure a raster image has even pixel dimensions (required by video encoders
+    such as libx264 with yuv420p). Crops one pixel from the right and/or bottom
+    when the width and/or height is odd.
+
+    Parameters:
+        fName (str): The file name of the image.
+
+    Returns:
+        None. Image file is re-saved in place if it needed resizing.
+    """
+    try:
+        with Image.open(fName) as img:
+            Nx, Ny = img.size
+            if (Nx % 2) == 0 and (Ny % 2) == 0:
+                return
+            Nxe = Nx - (Nx % 2)
+            Nye = Ny - (Ny % 2)
+            if Nxe < 1 or Nye < 1:
+                return
+            imgOut = img.crop((0, 0, Nxe, Nye))
+            imgOut.save(fName)
+    except Exception:
+        #Not a raster image (or unreadable) - nothing to do
+        pass
+
+
+# PIL-only whitespace trimming
+# doEven: Guarantee even number of pixels in X/Y
 def trimFig(fName, bLenX=20, bLenY=None, doEven=True):
     """
     Trims the figure image file by removing the borders and resizing it to have even dimensions.
@@ -303,30 +330,45 @@ def trimFig(fName, bLenX=20, bLenY=None, doEven=True):
         Image file saved to disk.
     """
 
-
     if bLenY is None:
         bLenY = bLenX
 
-    #ComS = 'magick -trim -border %dx%d -bordercolor "#FFFFFF" ' % (bLenX, bLenY) + fName + ' ' + fName
-    #os.system(ComS)
-    cmd = get_imagemagick_cmd()
-    if cmd == "convert":
-        ComS = f'{cmd} -trim -border {bLenX}x{bLenY} -bordercolor "#FFFFFF" "{fName}" "{fName}"'
-    else:
-        ComS = f'{cmd} "{fName}" -trim -border {bLenX}x{bLenY} -bordercolor "#FFFFFF" "{fName}"'
-    os.system(ComS)
+    with Image.open(fName) as img:
+        # Flatten transparency onto white so transparent margins behave like white margins
+        if img.mode in ('RGBA', 'LA') or ('transparency' in img.info):
+            base = Image.new('RGBA', img.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(base, img.convert('RGBA')).convert('RGB')
+        else:
+            img = img.convert('RGB')
+
+        # Find bounding box of non-white content
+        bg = Image.new('RGB', img.size, (255, 255, 255))
+        diff = ImageChops.difference(img, bg)
+        bbox = diff.getbbox()
+
+        # If image is entirely white, keep full image
+        if bbox is not None:
+            img = img.crop(bbox)
+
+        # Add white border
+        Nx, Ny = img.size
+        imgOut = Image.new('RGB', (Nx + 2*bLenX, Ny + 2*bLenY), (255, 255, 255))
+        imgOut.paste(img, (bLenX, bLenY))
+
+        # Enforce even sizing by shaving from right/bottom
+        if doEven:
+            Nx, Ny = imgOut.size
+
+            if (Nx % 2) != 0:
+                imgOut = imgOut.crop((0, 0, Nx - 1, Ny))
+                Nx, Ny = imgOut.size
+
+            if (Ny % 2) != 0:
+                imgOut = imgOut.crop((0, 0, Nx, Ny - 1))
+
+        imgOut.save(fName)
 
     if doEven:
-        Nx, Ny = picSz(fName)
-
-        while (Nx % 2) != 0:
-            ShaveX(fName)
-            Nx, Ny = picSz(fName)
-
-        while (Ny % 2) != 0:
-            ShaveY(fName)
-            Nx, Ny = picSz(fName)
-
         Nx, Ny = picSz(fName)
         if (Nx % 2) != 0 or (Ny % 2) != 0:
             print("Parity failure on pic sizing")
@@ -343,11 +385,10 @@ def picSz(fName):
     Returns:
         tuple: A tuple containing the width and height of the image.
     """
-
-    
     with Image.open(fName) as img:
         Nx, Ny = img.size
     return Nx, Ny
+
 
 def ShaveX(fName):
     """
@@ -359,33 +400,28 @@ def ShaveX(fName):
     Returns:
         fName file is cropped by one pixel on the right side.
     """
-    #ComS = 'convert -crop -1+0 +repage ' + fName + ' ' + fName
-    #os.system(ComS)
-    cmd = get_imagemagick_cmd()
-    if cmd == "convert":
-        ComS = f'{cmd} -crop -1+0 +repage {fName} {fName}'
-    else:
-        ComS = f'{cmd} {fName} -crop -1+0 +repage {fName}'
-    os.system(ComS)
+    with Image.open(fName) as img:
+        Nx, Ny = img.size
+        if Nx > 1:
+            img = img.crop((0, 0, Nx - 1, Ny))
+            img.save(fName)
+
 
 def ShaveY(fName):
     """
-    Shave one pixel from the top of the image.
+    Shave one pixel from the bottom of the image.
 
     Parameters:
         fName (str): The file name of the image.
 
     Returns:
-        fName file is cropped by one pixel on the top.
+        fName file is cropped by one pixel on the bottom.
     """
-    #ComS = 'convert -crop +0-1 +repage ' + fName + ' ' + fName
-    #os.system(ComS)
-    cmd = get_imagemagick_cmd()
-    if cmd == "convert":
-        ComS = f'{cmd} -crop +0-1 +repage {fName} {fName}'
-    else:
-        ComS = f'{cmd} {fName} -crop +0-1 +repage {fName}'
-    os.system(ComS)
+    with Image.open(fName) as img:
+        Nx, Ny = img.size
+        if Ny > 1:
+            img = img.crop((0, 0, Nx, Ny - 1))
+            img.save(fName)
 
 #---------------------------------
 #Create colorbar with specified midpoint (grabbed from stack overflow)

@@ -118,10 +118,6 @@ def create_command_line_parser():
         help="Domain to include (always includes active) (default: %(default)s)"
     )
     parser.add_argument(
-        '-diff',action='store_true', default=False,
-        help="Do difference of some quantities from dipole (default: %(default)s)"
-    )
-    parser.add_argument(
         '-proj', choices=projection_opts, default=default_projection,
         help="Projection to equator (default: %(default)s)"
     )
@@ -189,8 +185,8 @@ def genMomentNorms(raiI, config):
             return  # Older run, doesn't have max moment info. Stick with defaults
         spcIdx_p = ru.spcIdx(raiI.species, ru.flavs_s['HOTP'])
         spcIdx_e = ru.spcIdx(raiI.species, ru.flavs_s['HOTE'])
-        config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_e], doLog=True)
-        config['norm_pressProton'] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_p], doLog=True)
+        config['norm_pressEle'   ] = kv.genNorm(config['pmin_e'], 0.95*maxPress[spcIdx_e], doLog=True)
+        config['norm_pressProton'] = kv.genNorm(config['pmin_p'], 0.95*maxPress[spcIdx_p], doLog=True)
 
 
 def plot_frame(pairs,varDict, config):
@@ -533,7 +529,6 @@ def main():
         "nStride"    : args.dn,
         "utPlt"      : args.ut,
         "domain"     : args.domain,
-        "doDiff"     : args.diff,
         "projection" : args.proj,
         "doVerbose"  : args.verbose,
         "doVid"      : args.vid,

@@ -90,67 +90,67 @@ def create_command_line_parser():
     )
     parser.add_argument(
         "--debug", action="store_true", default=False,
-        help="Print debugging output (default: %%(default)s)."
+        help="Print debugging output (default: %(default)s)."
     )
     parser.add_argument(
         "-id", type=str, metavar="runid", default=default_runid,
-        help="Run ID of data (default: %%(default)s)"
+        help="Run ID of data (default: %(default)s)"
     )
     parser.add_argument(
         "-n", type=int, metavar="step", default=default_step,
-        help="Time slice to plot (default: %%(default)s)"
+        help="Time slice to plot (default: %(default)s)"
     )
     parser.add_argument(
         '-nflux', action='store_true', default=False,
-        help="Show number flux instead of energy flux (default: %%(default)s)"
+        help="Show number flux instead of energy flux (default: %(default)s)"
     )
     parser.add_argument(
         '-print', action='store_true', default=False,
-        help="Print list of all steps and time labels, then exit (default: %%(default)s)"
+        help="Print list of all steps and time labels, then exit (default: %(default)s)"
     )
     parser.add_argument(
         "--spacecraft", type=str, metavar="spacecraft", default=None,
-        help="Names of spacecraft to plot magnetic footprints, separated by commas (default: %%(default)s)"
+        help="Names of spacecraft to plot magnetic footprints, separated by commas (default: %(default)s)"
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", default=False,
-        help="Print verbose output (default: %%(default)s)."
+        help="Print verbose output (default: %(default)s)."
     )
     parser.add_argument(
         '-GTYPE', action='store_true', default=False,
-        help="Show RCM grid type in the eflx plot (default: %%(default)s)"
+        help="Show RCM grid type in the eflx plot (default: %(default)s)"
     )
     parser.add_argument(
         '--nPP', type=float, metavar="nPP", default=0,
-        help="Plasmasphere density contour to show (default: %%(default)/cc not shown)"
+        help="Plasmasphere density contour to show (default: %(default)s /cc, not shown)"
     )
     parser.add_argument(
         '-MNDF', action='store_true', default=False,
-        help="Show mono-diffuse eflx/nflx in linear/log green/blue colormap (default: %%(default)s)"
+        help="Show mono-diffuse eflx/nflx in linear/log green/blue colormap (default: %(default)s)"
     )
     parser.add_argument(
         '-vid', action='store_true', default=False,
-        help="Make a video and store in mixVid directory (default: %%(default)s)"
+        help="Make a video and store in mixVid directory (default: %(default)s)"
     )
     parser.add_argument(
         '-overwrite', action='store_true', default=False,
-        help="Overwrite existing vid files (default: %%(default)s)"
+        help="Overwrite existing vid files (default: %(default)s)"
     )
     parser.add_argument(
         '--ncpus', type=int, metavar="ncpus", default=1,
-        help="Number of threads to use with --vid (default: %%(default)s)"
+        help="Number of threads to use with --vid (default: %(default)s)"
     )
     parser.add_argument(
         '-nohash', action='store_true', default=False,
-        help="Don't display branch/hash info (default: %%(default)s)"
+        help="Don't display branch/hash info (default: %(default)s)"
     )
     parser.add_argument(
         '--coord', type=str, metavar="coord", default=default_coord,
-        help="Coordinate system to use (default: %%(default)s)"
+        help="Coordinate system to use (default: %(default)s)"
     )
     parser.add_argument(
         '--precip', action='store_true', default=False,
-        help="Plot precipitation parameters (default: %%(default)s)"
+        help="Plot precipitation parameters (default: %(default)s)"
     )
     return parser
 

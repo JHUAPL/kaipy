@@ -106,63 +106,63 @@ def create_command_line_parser():
     )
     parser.add_argument(
         "--debug", action="store_true", default=False,
-        help="Print debugging output (default: %%(default)s)."
+        help="Print debugging output (default: %(default)s)."
     )
     parser.add_argument(
         "-id", type=str, metavar="runid", default=default_runid,
-        help="Run ID of data (default: %%(default)s)"
+        help="Run ID of data (default: %(default)s)"
     )
     parser.add_argument(
         "-n", type=int, metavar="step", default=default_step,
-        help="Time slice to plot (default: %%(default)s)"
+        help="Time slice to plot (default: %(default)s)"
     )
     parser.add_argument(
         '-nflux', action='store_true', default=False,
-        help="Show number flux instead of joule heating (default: %%(default)s)"
+        help="Show number flux instead of joule heating (default: %(default)s)"
     )
     parser.add_argument(
         '-MNDF', action='store_true', default=False,
         help="Show mono-diffuse energy/flux/eflux in linear/log green/blue colormap, using dk.h5's "
-             "'Auroral type' field as the mono(>2)/diffuse(<=2) discriminant (default: %%(default)s)"
+             "'Auroral type' field as the mono(>2)/diffuse(<=2) discriminant (default: %(default)s)"
     )
     parser.add_argument(
         '-cstep', type=float, metavar="cstep", default=15.,
         help="Spacing in kV between overplotted potential contours; symmetric about zero but "
              "offset by half a step so no level falls exactly at zero, and doubled automatically "
              "if the potential is unusually large so contours don't pile up. Raise or lower this "
-             "depending on activity level (default: %%(default)s)"
+             "depending on activity level (default: %(default)s)"
     )
     parser.add_argument(
         '-minlat', type=float, metavar="minlat", default=45.,
-        help="Lowest latitude (in degrees) to show in each polar plot (default: %%(default)s)"
+        help="Lowest latitude (in degrees) to show in each polar plot (default: %(default)s)"
     )
     parser.add_argument(
         '-print', action='store_true', default=False,
-        help="Print list of all steps and time labels, then exit (default: %%(default)s)"
+        help="Print list of all steps and time labels, then exit (default: %(default)s)"
     )
     parser.add_argument(
         "--spacecraft", type=str, metavar="spacecraft", default=None,
-        help="Names of spacecraft to plot magnetic footprints, separated by commas (default: %%(default)s)"
+        help="Names of spacecraft to plot magnetic footprints, separated by commas (default: %(default)s)"
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", default=False,
-        help="Print verbose output (default: %%(default)s)."
+        help="Print verbose output (default: %(default)s)."
     )
     parser.add_argument(
         '-vid', action='store_true', default=False,
-        help="Make a video and store in voltVid directory (default: %%(default)s)"
+        help="Make a video and store in voltVid directory (default: %(default)s)"
     )
     parser.add_argument(
         '-overwrite', action='store_true', default=False,
-        help="Overwrite existing vid files (default: %%(default)s)"
+        help="Overwrite existing vid files (default: %(default)s)"
     )
     parser.add_argument(
         '--ncpus', type=int, metavar="ncpus", default=1,
-        help="Number of threads to use with --vid (default: %%(default)s)"
+        help="Number of threads to use with --vid (default: %(default)s)"
     )
     parser.add_argument(
         '-nohash', action='store_true', default=False,
-        help="Don't display branch/hash info (default: %%(default)s)"
+        help="Don't display branch/hash info (default: %(default)s)"
     )
     return parser
 

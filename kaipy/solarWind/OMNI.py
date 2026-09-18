@@ -6,7 +6,7 @@ from kaipy.kdefs import *
 # 3rd party
 import numpy
 from cdasws import CdasWs
-from pytplot import get_data
+from pyspedas import get_data
 from urllib.request import urlopen
 try:
     # Try the newer import path first (for recent pyspedas versions)
