@@ -35,7 +35,7 @@ def parse_voltron_file(filename):
 
     entries = []
     try:
-        with open(filename, 'r') as f:
+        with open(filename, 'r', encoding='utf-8', errors='replace') as f:
             lines = f.readlines()
     except Exception as e:
         print(f"Warning: Could not read file {filename}: {e}")

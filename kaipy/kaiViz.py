@@ -658,6 +658,10 @@ def compPlot(plotname, scId, data):
         numPlots += 3
         variables_to_plot.append('Velocity')
 
+    if 0 == numPlots:
+        print(f"{scId}: no comparable observed variables in data, skipping compPlot")
+        return
+
     figsize = (10, 10)
     fig = plt.figure(figsize=figsize)
     gs = fig.add_gridspec(numPlots, 1)

@@ -112,26 +112,29 @@ def main():
 		if status['http']['status_code'] != 200 or data is None:
 			print('No data available for', scId)
 		else:
-			print('Extracting GAMERA data')
-			toRe = scutils.extractGAMERA(data,scIds[scId],scId,
-				mjdFileStart,secFileStart,fdir,
-				ftag,cmd,numSegments,keep)
-			scutils.matchUnits(data)
-			cdfname = os.path.join(fdir, scId + '.comp.cdf')
-			if os.path.exists(cdfname):
-				print('Deleting %s' % cdfname)
-				os.system('rm %s' % cdfname)
-			print('Creating CDF file',cdfname,'with',scId,'and GAMERA data')
-			dm.toCDF(cdfname,data)
-			plotname = os.path.join(fdir,scId+'.png')
-			print('Plotting results to',plotname)
-			kv.compPlot(plotname,scId,data)
-			print('Computing Errors')
-			errname = os.path.join(fdir,scId+'-error.txt')
-			scutils.errorReport(errname,scId,data)
-			plotname = os.path.join(fdir,scId+'-traj.png')
-			print('Plotting trajectory to',plotname)
-			kv.trajPlot(plotname,scId,data,toRe)
+			try:
+				print('Extracting GAMERA data')
+				toRe = scutils.extractGAMERA(data,scIds[scId],scId,
+					mjdFileStart,secFileStart,fdir,
+					ftag,cmd,numSegments,keep)
+				scutils.matchUnits(data)
+				cdfname = os.path.join(fdir, scId + '.comp.cdf')
+				if os.path.exists(cdfname):
+					print('Deleting %s' % cdfname)
+					os.system('rm %s' % cdfname)
+				print('Creating CDF file',cdfname,'with',scId,'and GAMERA data')
+				dm.toCDF(cdfname,data)
+				plotname = os.path.join(fdir,scId+'.png')
+				print('Plotting results to',plotname)
+				kv.compPlot(plotname,scId,data)
+				print('Computing Errors')
+				errname = os.path.join(fdir,scId+'-error.txt')
+				scutils.errorReport(errname,scId,data)
+				plotname = os.path.join(fdir,scId+'-traj.png')
+				print('Plotting trajectory to',plotname)
+				kv.trajPlot(plotname,scId,data,toRe)
+			except Exception as e:
+				print(f'{scId}: FAILED, skipping ({type(e).__name__}: {e})')
 			
 
 if __name__ == '__main__':

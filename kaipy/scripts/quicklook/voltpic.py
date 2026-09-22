@@ -481,13 +481,16 @@ def main():
             }
             # Make list of parallel arguments
             ag = [(i, voltFile, dkFile, nStp, args, varDict) for i, nStp in enumerate(sIds)]
-            # Cap at what this job's CPU affinity mask actually allows (the
-            # real allocation on whatever node it landed on, hyperthread
-            # siblings included where the scheduler grants them -- see
-            # allocated_cpu_count's docstring), then further cap by
-            # estimated available memory.
-            ncpus = min(int(ncpus), allocated_cpu_count())
-            ncpus = estimate_safe_ncpus(ncpus, dkFile)
+            # Cap at 2x this job's CPU affinity mask (the real allocation
+            # on whatever node it landed on -- see allocated_cpu_count's
+            # docstring). Empirically profiled (via raijupic.py) on a real
+            # 5640-frame run: 2x was mildly faster than 1x (8.20 vs 7.69
+            # it/s) and 4x showed no further benefit (7.79 it/s), so 2x is
+            # kept for a little headroom rather than pushing higher. The
+            # memory-based cap is disabled for now -- re-enable
+            # (uncomment) if this causes OOM/hangs.
+            ncpus = min(int(ncpus), allocated_cpu_count() * 2)
+            # ncpus = estimate_safe_ncpus(ncpus, dkFile)
             print('Doing multithreading on', ncpus, 'threads')
             with Pool(processes=ncpus, maxtasksperchild=1) as pool:
                 try:

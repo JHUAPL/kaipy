@@ -301,18 +301,16 @@ def plot_frame(pairs,varDict, config):
 
         xmin = ru.getVar(s5,'xmin')
         ymin = ru.getVar(s5,'ymin')
-        xmincc = kt.to_center2D(xmin)
-        ymincc = kt.to_center2D(ymin)
 
         if config['projection']=='xy':
             xmin_plot = xmin
             ymin_plot = ymin
-            xmincc_plot = xmincc
-            ymincc_plot = ymincc
+            xmincc_plot = kt.to_center2D(xmin)
+            ymincc_plot = kt.to_center2D(ymin)
         elif config['projection']=="sph":
             zmin = ru.getVar(s5,'zmin')
             rmin = np.sqrt(xmin**2 + ymin**2)
-            rad = np.linalg.norm(np.array((xmin, ymin, zmin)), axis=0)
+            rad = np.sqrt(rmin**2 + zmin**2)
             #xmin_plot = np.ma.masked_where(rmin == 0, xmin*rad/rmin)
             #ymin_plot = np.ma.masked_where(rmin == 0, ymin*rad/rmin)
             rmin[rmin==0] = 1
@@ -333,17 +331,14 @@ def plot_frame(pairs,varDict, config):
         mask_corner = topo==ru.topo['OPEN']
         press_all = ru.getVar(s5,'Pressure',mask=mask_cc,broadcast_dims=(2,))
         den_all   = ru.getVar(s5,'Density'  ,mask=mask_cc,broadcast_dims=(2,))
-        tBounce = ru.getVar(s5,'Tbounce',mask=mask_corner)
         vaFrac  = ru.getVar(s5,'vaFrac',mask=mask_corner)
         bVol    = ru.getVar(s5,'bVol'   ,mask=mask_corner)
-        # tBounce/vaFrac/bVol are all corner-shaped (like xmin/ymin), but
-        # plotXYMin's pcolormesh needs its var one cell-size smaller than
-        # xmin/ymin to recognize them as explicit cell edges; passing an
-        # equal-shape var instead makes it infer edges from these
-        # (non-monotonic, curvilinear bmin-footpoint) coordinates treated
-        # as cell centers, which triggers a matplotlib warning and is a
-        # less robust edge computation.
-        tBounce_cc = kt.to_center2D(tBounce)
+        # vaFrac/bVol are corner-shaped (like xmin/ymin), but plotXYMin's
+        # pcolormesh needs its var one cell-size smaller than xmin/ymin to
+        # recognize them as explicit cell edges; passing an equal-shape var
+        # instead makes it infer edges from these (non-monotonic, curvilinear
+        # bmin-footpoint) coordinates treated as cell centers, which triggers
+        # a matplotlib warning and is a less robust edge computation.
         vaFrac_cc = kt.to_center2D(vaFrac)
         bVol_cc = kt.to_center2D(bVol)
 
@@ -471,13 +466,17 @@ def makeSuperPlot(varDict, config):
 
     args_list = [((idx, frame_idx), varDict, config) for idx, frame_idx in frame_pairs]
 
-    # Cap at what this job's CPU affinity mask actually allows (the real
-    # allocation on whatever node it landed on -- see
-    # allocated_cpu_count's docstring), then further cap by estimated
-    # available memory.
-    ncpus = min(int(config.get("nCPU", 1)), allocated_cpu_count())
-    ncpus = estimate_safe_ncpus_for_grid(ncpus, varDict['raiI'].Ni * varDict['raiI'].Nj)
-    print('Doing multithreading on', ncpus, 'threads')
+    # Cap at 2x this job's CPU affinity mask (the real allocation on
+    # whatever node it landed on -- see allocated_cpu_count's docstring).
+    # Empirically profiled on a real 5640-frame run: 2x was mildly faster
+    # than 1x (8.20 vs 7.69 it/s) and 4x showed no further benefit (7.79
+    # it/s), so 2x is kept for a little headroom rather than pushing
+    # higher. The memory-based cap is disabled for now -- re-enable
+    # (uncomment) if this causes OOM/hangs.
+    base_cpus = allocated_cpu_count()
+    ncpus = min(int(config.get("nCPU", 1)), base_cpus * 2)
+    # ncpus = estimate_safe_ncpus_for_grid(ncpus, varDict['raiI'].Ni * varDict['raiI'].Nj)
+    print('Doing multithreading on', ncpus, 'threads out of', base_cpus, 'allocated (x2 =', base_cpus * 2, ')')
 
     with Pool(processes=ncpus, maxtasksperchild=1) as pool:
         try:

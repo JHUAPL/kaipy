@@ -234,41 +234,9 @@ def getVar(grp: h5.File | h5.Group, varName: str, mask:bool=None, broadcast_dims
             for d in broadcast_dims:
                 mask = np.expand_dims(mask, axis=d)
             mask = np.broadcast_to(mask, var.shape)
-        var = np.ma.masked_where(mask, var)
+        var = np.ma.masked_where(mask, var, copy=False)
     return var
     
-
-
-def getSpcMomentMaxes(raiI: RAIJUInfo) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Retrieve max moment values for each RAIJU species/flav across whole run 
-    Don't worry its calculated for each time step already, we're just getting a couple values per step
-    """
-    maxDen   = np.zeros(raiI.nSpc)
-    maxPress = np.zeros(raiI.nSpc)
-    maxPress_step = np.zeros(raiI.nSpc,dtype=int)
-    maxDen_step   = np.zeros(raiI.nSpc,dtype=int)
-
-    with h5.File(raiI.fname, 'r') as f5:
-        s0 = f5[raiI.stepStrs[0]]
-        if 'spc_maxDen' not in s0.keys():
-            maxDen[:] = -1
-            maxPress[:] = -1
-            maxDen_step[:] = -1
-            maxPress_step[:] = -1
-            return maxDen, maxPress, maxDen_step, maxPress_step
-        for n in range(raiI.Nt):
-            s5 = f5[raiI.stepStrs[n]]
-            s_maxDen   = s5['spc_maxDen'  ][:]
-            s_maxPress = s5['spc_maxPress'][:]
-            for s in range(raiI.nSpc):
-                if s_maxDen[s] > maxDen[s]: 
-                    maxDen[s] = s_maxDen[s]
-                    maxDen_step[s] = n
-                if s_maxPress[s] > maxPress[s]:
-                    maxPress[s] = s_maxPress[s]
-                    maxPress_step[s] = n
-    return maxDen, maxPress, maxDen_step, maxPress_step
 
 
 def getSpcMomentMaxes(raiI: RAIJUInfo) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

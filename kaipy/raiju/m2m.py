@@ -91,13 +91,16 @@ def create_command_line_parser():
     return parser
 
 
-def checkMom2Mom_pnt(raiI: ru.RAIJUInfo, s5: h5.Group, 
+def checkMom2Mom_pnt(raiI: ru.RAIJUInfo, s5: h5.Group,
                      i0: int, j0: int, spcID="BLK",
-                     doIntenPlot=False, doConsoleIO=False) -> m2mData_pnt:
+                     doIntenPlot=False, doConsoleIO=False, arrs=None) -> m2mData_pnt:
+    """
+    arrs: optional pre-read (Pavg_in, Davg_in, Pressure, Density) arrays, so
+        callers looping over many (i0,j0) points (e.g. checkMom2Mom_step) can
+        read each full array once instead of once per point.
+    """
 
     tiote = 4.0
-
-    iStep = np.argmin(np.abs(raiI.times - s5.attrs['time']))
 
     if spcID=="BLK":
         idx_mhd = 0
@@ -114,10 +117,14 @@ def checkMom2Mom_pnt(raiI: ru.RAIJUInfo, s5: h5.Group,
         spc = raiI.species[idx_rai-1]
         mass = kd.Me_cgs*1e-3
 
-    p_mhd = ru.getVar(s5, "Pavg_in")[i0,j0,idx_mhd]
-    d_mhd = ru.getVar(s5, "Davg_in")[i0,j0,idx_mhd]
-    p_rai = ru.getVar(s5, "Pressure")[i0,j0,idx_rai]
-    d_rai = ru.getVar(s5, "Density" )[i0,j0,idx_rai]
+    if arrs is None:
+        arrs = (ru.getVar(s5, "Pavg_in"), ru.getVar(s5, "Davg_in"),
+                ru.getVar(s5, "Pressure"), ru.getVar(s5, "Density"))
+    pavg_in, davg_in, pressure, density = arrs
+    p_mhd = pavg_in[i0,j0,idx_mhd]
+    d_mhd = davg_in[i0,j0,idx_mhd]
+    p_rai = pressure[i0,j0,idx_rai]
+    d_rai = density[i0,j0,idx_rai]
     if spcID=="HOTP": p_mhd = p_mhd / (1 + 1/tiote)  # Get just ions
     if spcID=="HOTE": p_mhd = p_mhd / (1 +   tiote)  # Get just electrons
     t_mhd = 6.25*p_mhd/d_mhd
@@ -154,6 +161,7 @@ def checkMom2Mom_pnt(raiI: ru.RAIJUInfo, s5: h5.Group,
         plt.xscale('log')
         plt.yscale('log')
         plt.ylim([1e4,1e8])
+        iStep = np.argmin(np.abs(raiI.times - s5.attrs['time']))
         plt.title("{}\ni0={}, j0={}\n(X,Y)=({:0.2f},{:0.2f}) R$_E$".format(raiI.UTs[iStep],i0,j0,xmin_cc,ymin_cc))
         fname = f"mom2mom_{i0}_{j0}.png"
         kv.savePic(fname)
@@ -177,10 +185,12 @@ def checkMom2Mom_step(raiI: ru.RAIJUInfo, s5: h5.Group,
     frac_P.mask = mask_cc
     frac_D.mask = mask_cc
     
+    arrs = (ru.getVar(s5, "Pavg_in"), ru.getVar(s5, "Davg_in"),
+            ru.getVar(s5, "Pressure"), ru.getVar(s5, "Density"))
     for j in range(raiI.Nj):
         for i in range(raiI.Ni):
             if mask_cc[i,j]: continue
-            m2m = checkMom2Mom_pnt(raiI, s5, i, j, spcID=spcID,doIntenPlot=False)
+            m2m = checkMom2Mom_pnt(raiI, s5, i, j, spcID=spcID,doIntenPlot=False, arrs=arrs)
             frac_P[i,j] = m2m.p_rai/m2m.p_mhd
             frac_D[i,j] = m2m.d_rai/m2m.d_mhd
             kt_mhd[i,j] = m2m.kt_mhd
