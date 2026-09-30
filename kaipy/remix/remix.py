@@ -737,13 +737,7 @@ class remix:
 					cb=plt.colorbar(p,ax=ax,pad=0.1,shrink=0.85,orientation="horizontal")
 				cb.set_label(cblabels[varname])
 
-				if not doMNDF:
-					ax.text(-75.*np.pi/180.,1.2*r.max(),('min: '+format_str+'\nmax: ' +format_str) % 
-					  (variable.min() ,variable.max()))
-					if varname == 'current':
-						ax.text(-75.*np.pi/180., 1.05*r.max(),
-							r'$\int J_+$: %.2f MA' % pfac, fontsize=8)
-				else:
+				if doMNDF:
 					if varname in ['flux','Mflux','Dflux','Pflux','Bflux','Cflux']:
 						cticks = cb.get_ticks()
 						cticklab = [str('{:6.1e}'.format(abs(tick))) for tick in cticks]

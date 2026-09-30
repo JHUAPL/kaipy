@@ -46,13 +46,34 @@ def create_command_line_parser():
     parser.add_argument('-tpad', type=float, metavar="time padding", default=tpad, help="Time beyond MHD data (in hours) to plot (default: %(default)s)")
     parser.add_argument('-swfile', type=str, metavar='filename', default=swfname, help="Solar wind file name (default: %(default)s)")
     parser.add_argument('--dps', action='store_true', help="Also plot the DPS Dst (default: %(default)s)")
+    parser.add_argument('--trange', type=str, nargs='+', default=['full'], metavar='TRANGE',
+                        help="Time range to plot, one of:\n"
+                             "  full       : SYM-H start to the last simulation time plus -tpad (default)\n"
+                             "  common     : truncate to the span where all simulation runs have data\n"
+                             "  START END  : user-specified UT range in ISO format, e.g.\n"
+                             "               2024-05-10T12:00 2024-05-11T06:00")
 
     return parser
+
+def parse_trange(parser, trange):
+    """Validate --trange, returning 'common', 'full', or a (start, end) datetime tuple."""
+    if len(trange) == 1 and trange[0] in ("common", "full"):
+        return trange[0]
+    if len(trange) == 2:
+        try:
+            tstart, tend = (datetime.datetime.fromisoformat(t) for t in trange)
+        except ValueError as e:
+            parser.error(f"--trange: could not parse time ({e}), use ISO format e.g. 2024-05-10T12:00")
+        if tstart >= tend:
+            parser.error(f"--trange: START ({tstart}) must be before END ({tend})")
+        return (tstart, tend)
+    parser.error("--trange expects 'common', 'full', or two times START END")
 
 def main():
     iMax = -1
     parser = create_command_line_parser()
     args = parser.parse_args()
+    trange = parse_trange(parser, args.trange)
     
     dirs = args.d
     labels = args.labels
@@ -87,25 +108,8 @@ def main():
                 print(f"WARNING: Observational SYM-H data in '{d}' differs from baseline '{dirs[0]}'.")
                 print("Proceeding using baseline data for observational visualization.")
 
-    # --- 2. Canvas Setup ---
-    LW = 0.75
-    fSz = (14, 7)
-    fig = plt.figure(figsize=fSz)
-    gs = gridspec.GridSpec(1, 1, hspace=0.05, wspace=0.05)
-    ax = fig.add_subplot(gs[0, 0])
-    
-    # Plot single baseline observational stream
-    ax.plot(base_ut_symh, base_dstD, label="SYM-H (Obs)", color='black', linewidth=2.5*LW, zorder=2)
-
-    # Track absolute timestamp bounds across all directories
-    global_xMaxS = np.array(base_ut_symh).min() # Seed boundary tracker
-    global_xMinD = np.array(base_ut_symh).min()
-    global_xMaxD = np.array(base_ut_symh).max()
-
-    # Colors palette cycle for multiple run variations
-    colors = plt.cm.tab10(np.linspace(0, 1, 10))
-
-    # --- 3. Process & Plot Loop for Runs ---
+    # --- 2. Load Simulation Runs ---
+    runs = []
     for idx, d in enumerate(dirs):
         fvolt = os.path.join(d, ftag + ".volt.h5")
         if not os.path.exists(fvolt):
@@ -114,9 +118,7 @@ def main():
 
         BSDst  = kaiH5.getTs(fvolt, sIds=None, aID="BSDst")
         MJD    = kaiH5.getTs(fvolt, sIds=None, aID="MJD")
-        
-        if doDPS:
-            DPSDst = kaiH5.getTs(fvolt, sIds=None, aID="DPSDst")
+        DPSDst = kaiH5.getTs(fvolt, sIds=None, aID="DPSDst") if doDPS else None
             
         I = np.isinf(MJD)
         MJD0 = MJD[~I].min() - 1
@@ -136,20 +138,66 @@ def main():
 
         BSDst = np.delete(BSDst, deldt)
         ut = np.delete(ut, deldt)
-        
-        # Track layout boundaries dynamically
-        if len(ut) > 0:
-            global_xMaxS = max(global_xMaxS, np.array(ut).max())
+        if doDPS:
+            DPSDst = np.delete(DPSDst, deldt)
 
-        # Alternate line styling if you have many tracks
-        color = colors[idx % 10]
-        ax.plot(ut, BSDst, label=f"Biot-Savart ({labels[idx]})", color=color, linewidth=LW)
+        if len(ut) > 0:
+            runs.append({'label': labels[idx], 'color': idx % 10, 'ut': ut, 'BSDst': BSDst, 'DPSDst': DPSDst})
+
+    if not runs:
+        raise SystemExit("No simulation output found in any of the given directories.")
+
+    # --- 3. Time Range ---
+    base_ut_symh = np.asarray(base_ut_symh)
+    base_dstD = np.asarray(base_dstD)
+    starts = [r['ut'].min() for r in runs]
+    ends = [r['ut'].max() for r in runs]
+    if trange == "full":
+        # Observations start through the last simulation time, padded by tpad if SYM-H extends further
+        xMin = base_ut_symh.min()
+        xMaxS, xMaxD = max(ends), base_ut_symh.max()
+        xMax = min(xMaxS + datetime.timedelta(hours=tpad), xMaxD) if xMaxD > xMaxS else xMaxS
+    elif trange == "common":
+        xMin, xMax = max(starts), min(ends)
+        if xMin > xMax:
+            raise SystemExit("Runs have no overlapping time range, try --trange full.")
+    else:
+        xMin, xMax = trange
+
+    # Truncate observations and runs to the plotted window so y-limits reflect only plotted data
+    if trange != "full":
+        I = (base_ut_symh >= xMin) & (base_ut_symh <= xMax)
+        base_ut_symh, base_dstD = base_ut_symh[I], base_dstD[I]
+        for r in runs:
+            I = (r['ut'] >= xMin) & (r['ut'] <= xMax)
+            if not I.any():
+                print(f"WARNING: {r['label']} has no data between {xMin} and {xMax}")
+            r['ut'], r['BSDst'] = r['ut'][I], r['BSDst'][I]
+            if doDPS:
+                r['DPSDst'] = r['DPSDst'][I]
+
+    # --- 4. Canvas Setup & Plotting ---
+    LW = 0.75
+    fSz = (14, 7)
+    fig = plt.figure(figsize=fSz)
+    gs = gridspec.GridSpec(1, 1, hspace=0.05, wspace=0.05)
+    ax = fig.add_subplot(gs[0, 0])
+    
+    # Plot single baseline observational stream
+    ax.plot(base_ut_symh, base_dstD, label="SYM-H (Obs)", color='black', linewidth=2.5*LW, zorder=2)
+
+    # Colors palette cycle for multiple run variations
+    colors = plt.cm.tab10(np.linspace(0, 1, 10))
+
+    for r in runs:
+        color = colors[r['color']]
+        ax.plot(r['ut'], r['BSDst'], label=f"Biot-Savart ({r['label']})", color=color, linewidth=LW)
         
         if doDPS:
-            ax.plot(ut, np.delete(DPSDst, deldt), label=f"DPS ({labels[idx]})", 
+            ax.plot(r['ut'], r['DPSDst'], label=f"DPS ({r['label']})", 
                     color=color, linestyle="--", linewidth=LW)
 
-    # --- 4. Final Formatting ---
+    # --- 5. Final Formatting ---
     ax.legend(loc='upper right', fontsize="small", ncol=2)
     ax.axhline(color='magenta', linewidth=0.5*LW)
     ax.xaxis_date()
@@ -157,13 +205,7 @@ def main():
     ax.set_ylabel("Dst [nT]")
     ax.xaxis.set_major_formatter(xfmt)
     
-    # Bounds logic utilizing combined tracks
-    if global_xMaxD > global_xMaxS:
-        xMax = min(global_xMaxS + datetime.timedelta(hours=tpad), global_xMaxD)
-    else:
-        xMax = global_xMaxS
-
-    ax.set_xlim(global_xMinD, xMax)
+    ax.set_xlim(xMin, xMax)
     kv.savePic("qkdstpic_compare.png")
     print("Comparison plot saved to 'qkdstpic_compare.png'")
 

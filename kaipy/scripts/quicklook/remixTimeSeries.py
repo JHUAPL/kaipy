@@ -5,8 +5,8 @@
 # Description:
 # ------------
 #   Generates summary time series plots of global ionospheric parameters from REMIX output,
-#   including cross polar cap potential (CPCP), hemispheric power (HP), and integrated positive
-#   field-aligned current (FAC) for both hemispheres. Outputs include a PNG image, a Python
+#   including cross polar cap potential (CPCP), hemispheric power (HP), integrated positive
+#   field-aligned current (FAC), and Joule heating (JH) for both hemispheres. Outputs include a PNG image, a Python
 #   pickle file, and an HDF5 file containing the computed time series data.
 #
 # Usage:
@@ -56,7 +56,7 @@ def create_command_line_parser():
     """
     #Defaults
     MainS = """Creates a summary plot of global ionospheric paramters including
-    CPCP, HP, FAC.  Creates a PNG image file, python pickle file as well as a HDF5 file with the data.
+    CPCP, HP, FAC, JH.  Creates a PNG image file, python pickle file as well as a HDF5 file with the data.
     """
 
     ftag = 'msphere'
@@ -81,7 +81,7 @@ def process_id(remixFile, Id, hemi, areaMixGrid):
         areaMixGrid (np.ndarray): Area grid for integration.
 
     Returns:
-        tuple: (Id, cpcp_val, ipfac_val, hp_val)
+        tuple: (Id, cpcp_val, ipfac_val, hp_val, jh_val)
     """
     # Load the remix data for this time step and hemisphere
     ion = remix.remix(remixFile, Id)
@@ -101,7 +101,10 @@ def process_id(remixFile, Id, hemi, areaMixGrid):
     energy = ion.variables['energy']['data']
     hp_val = (areaMixGrid * energy * flux).sum() * 1.6e-21  # Convert to GW
 
-    return Id, cpcp_val, ipfac_val, hp_val
+    # Joule Heating (JH), SigmaP * E^2 integrated over the hemisphere
+    jh_val = (areaMixGrid * ion.joule()).sum() / 1.0e9  # W/m^2 -> GW
+
+    return Id, cpcp_val, ipfac_val, hp_val, jh_val
 
 def main():
     # Parse command-line arguments
@@ -122,6 +125,7 @@ def main():
     cpcp = {'NORTH': [], 'SOUTH': []}
     hp = {'NORTH': [], 'SOUTH': []}
     ipfac = {'NORTH': [], 'SOUTH': []}
+    jh = {'NORTH': [], 'SOUTH': []}
 
     # Read the data and calculate the integrated quantities for each hemisphere
     ri = 6500.0e3  # Earth's radius in meters
@@ -143,16 +147,17 @@ def main():
             results = []
             # Collect results as they complete, with a progress bar
             for future in tqdm(as_completed(futures), total=len(futures), desc=f'Processing {hemi}'):
-                results.append(future.result())  # result is (Id, cpcp_val, ipfac_val, hp_val)
+                results.append(future.result())  # result is (Id, cpcp_val, ipfac_val, hp_val, jh_val)
 
             # Sort results by Id to maintain time order
             results.sort(key=lambda x: x[0])
 
             # Unpack results into the dictionaries
-            for Id_val, cpcp_val, ipfac_val, hp_val in results:
+            for Id_val, cpcp_val, ipfac_val, hp_val, jh_val in results:
                 cpcp[hemi].append(cpcp_val)
                 ipfac[hemi].append(ipfac_val)
                 hp[hemi].append(hp_val)
+                jh[hemi].append(jh_val)
 
     # Add units and names for plotting and saving
     cpcp['units'] = 'kV'
@@ -161,14 +166,17 @@ def main():
     hp['name'] = 'HP'
     ipfac['units'] = 'MA'
     ipfac['name'] = 'FAC'
+    jh['units'] = 'GW'
+    jh['name'] = 'JH'
 
-    # Plot the time series for CPCP, FAC, and HP
-    figsize = (10, 10)
+    # Plot the time series for CPCP, FAC, HP, and JH
+    figsize = (10, 12)
     fig = plt.figure(figsize=figsize)
-    gs = fig.add_gridspec(3, 1)
+    gs = fig.add_gridspec(4, 1)
     Ax1 = fig.add_subplot(gs[0, 0])
     Ax2 = fig.add_subplot(gs[1, 0], sharex=Ax1)
     Ax3 = fig.add_subplot(gs[2, 0], sharex=Ax1)
+    Ax4 = fig.add_subplot(gs[3, 0], sharex=Ax1)
 
     # Plot CPCP for both hemispheres
     Ax1.plot(utall[1:], cpcp['NORTH'][1:])
@@ -183,8 +191,13 @@ def main():
     # Plot HP for both hemispheres
     Ax3.plot(utall[1:], hp['NORTH'][1:])
     Ax3.plot(utall[1:], hp['SOUTH'][1:])
-    kv.SetAxLabs(Ax3, "UT", hp['name'] + ' [' + hp['units'] + ']')
-    kv.SetAxDate(Ax3)
+    kv.SetAxLabs(Ax3, None, hp['name'] + ' [' + hp['units'] + ']')
+
+    # Plot JH for both hemispheres
+    Ax4.plot(utall[1:], jh['NORTH'][1:])
+    Ax4.plot(utall[1:], jh['SOUTH'][1:])
+    kv.SetAxLabs(Ax4, "UT", jh['name'] + ' [' + jh['units'] + ']', doLeft=False)
+    kv.SetAxDate(Ax4)
 
     # Add legend and title
     Ax1.legend(hemispheres, loc='best')
@@ -196,9 +209,10 @@ def main():
     kv.savePic(fn)
 
     # Save the results to a Python pickle file
+    # JH is appended last so the first four entries keep their original layout
     fn = os.path.join(args.path, 'remixTimeSeries.pkl')
     fh = open(fn, 'wb')
-    pickle.dump([cpcp, ipfac, hp, utall], fh)
+    pickle.dump([cpcp, ipfac, hp, utall, jh], fh)
     fh.close()
 
     # Save the results to an HDF5 file
@@ -214,6 +228,9 @@ def main():
             dset = f.create_dataset('ipfac' + hemi, data=ipfac[hemi])
             dset.attrs['units'] = ipfac['units']
             dset.attrs['name'] = ipfac['name']
+            dset = f.create_dataset('jh' + hemi, data=jh[hemi])
+            dset.attrs['units'] = jh['units']
+            dset.attrs['name'] = jh['name']
 
 
 if __name__ == "__main__":

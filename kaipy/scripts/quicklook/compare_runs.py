@@ -1,24 +1,28 @@
 #!/usr/bin/env python
 """
-Compare two time series runs (e.g., dynTimeSeries and mixTimeSeries).
+Compare REMIX time series from multiple runs.
 
-Loads two pickle files and plots them together with two panels:
+Loads remixTimeSeries.pkl (written by remixTimeSeries) from each run directory and plots them together with two panels:
 - Top: Northern hemisphere
 - Bottom: Southern hemisphere
 
-Each panel shows both runs overlaid for the selected variable.
+Each panel shows all runs overlaid for the selected variable.
 """
 
 import argparse
+import os
 import pickle
 import matplotlib.pyplot as plt
 import numpy as np
 from datetime import datetime
 import kaipy.kaiViz as kv
 
+# Pickle written by remixTimeSeries into each run directory
+PKL_NAME = "remixTimeSeries.pkl"
+
 
 def load_pickle(pkl_path):
-    """Load pickle file containing [var_dict1, var_dict2, var_dict3, times_np]."""
+    """Load pickle file containing [cpcp, ipfac, hp, times, jh]."""
     with open(pkl_path, "rb") as fh:
         data = pickle.load(fh)
     return data
@@ -40,35 +44,36 @@ def normalize_times(times):
 
 def create_command_line_parser():
     parser = argparse.ArgumentParser(
+        formatter_class=argparse.RawTextHelpFormatter,
         description=(
-            "Compare two time series runs by plotting them on the same panels. "
-            "Loads pickle files from dynTimeSeries or similar scripts."
+            "Compare multiple runs by plotting their time series on the same panels. "
+            f"Loads the {PKL_NAME} written by remixTimeSeries from each run directory."
         )
     )
     parser.add_argument(
-        "pkl1", type=str,
-        help="Path to first pickle file (e.g., smiteTimeSeries.pkl)"
+        "-d", type=str, nargs="+", metavar="directory", default=[os.getcwd()],
+        help=f"Space-separated list of run directories containing {PKL_NAME} (default: current directory)"
     )
     parser.add_argument(
-        "pkl2", type=str,
-        help="Path to second pickle file (e.g., mixTimeSeries.pkl)"
-    )
-    parser.add_argument(
-        "--label1", type=str, default="Run 1",
-        help="Label for first run (default: %(default)s)"
-    )
-    parser.add_argument(
-        "--label2", type=str, default="Run 2",
-        help="Label for second run (default: %(default)s)"
+        "--labels", type=str, nargs="+", metavar="label", default=None,
+        help="Labels matching each directory order. If omitted, directory names are used."
     )
     parser.add_argument(
         "--var", type=str, default="cpcp",
-        choices=["cpcp", "ipfac", "jh"],
+        choices=["cpcp", "ipfac", "hp", "jh"],
         help="Variable to plot (default: %(default)s)"
     )
     parser.add_argument(
+        "--trange", type=str, nargs="+", default=["common"], metavar="TRANGE",
+        help="Time range to plot, one of:\n"
+             "  common     : truncate to the span where all runs have data (default)\n"
+             "  full       : earliest start to latest end of any run\n"
+             "  START END  : user-specified UT range in ISO format, e.g.\n"
+             "               2024-05-10T12:00 2024-05-11T06:00"
+    )
+    parser.add_argument(
         "--out-prefix", type=str, default="comparison",
-        help="Output prefix for PNG (default: %(default)s)"
+        help="Output prefix for PNG, saved as <prefix>_<var>.png (default: %(default)s)"
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", default=False,
@@ -77,84 +82,111 @@ def create_command_line_parser():
     return parser
 
 
+def parse_trange(parser, trange):
+    """Validate --trange, returning 'common', 'full', or a (start, end) datetime tuple."""
+    if len(trange) == 1 and trange[0] in ("common", "full"):
+        return trange[0]
+    if len(trange) == 2:
+        try:
+            tstart, tend = (datetime.fromisoformat(t) for t in trange)
+        except ValueError as e:
+            parser.error(f"--trange: could not parse time ({e}), use ISO format e.g. 2024-05-10T12:00")
+        if tstart >= tend:
+            parser.error(f"--trange: START ({tstart}) must be before END ({tend})")
+        return (tstart, tend)
+    parser.error("--trange expects 'common', 'full', or two times START END")
+
+
 def main():
     parser = create_command_line_parser()
     args = parser.parse_args()
+    trange = parse_trange(parser, args.trange)
 
-    # Load pickle files
-    if args.verbose:
-        print(f"Loading {args.pkl1}...")
-    data1 = load_pickle(args.pkl1)
-    var_dicts1 = data1[:3]  # [var1_dict, var2_dict, var3_dict]
-    times1 = data1[3]
+    dirs = args.d
+    labels = args.labels
 
-    if args.verbose:
-        print(f"Loading {args.pkl2}...")
-    data2 = load_pickle(args.pkl2)
-    var_dicts2 = data2[:3]
-    times2 = data2[3]
+    # Auto-generate labels from directory basenames if none or mismatched count are provided
+    if labels is None or len(labels) != len(dirs):
+        if labels is not None:
+            print(f"WARNING: Got {len(labels)} labels for {len(dirs)} directories, using directory names instead.")
+        labels = [os.path.basename(os.path.normpath(d)) for d in dirs]
 
-    # Select which variable to plot based on --var argument
-    var_index = {"cpcp": 0, "ipfac": 1, "jh": 2}[args.var]
-    var1 = var_dicts1[var_index]
-    var2 = var_dicts2[var_index]
+    # Pickle layout: [cpcp, ipfac, hp, times, jh], jh only present in newer remixTimeSeries output
+    var_index = {"cpcp": 0, "ipfac": 1, "hp": 2, "jh": 4}[args.var]
 
-    if args.verbose:
-        print(f"Plotting variable: {var1.get('name', args.var)}")
-        print(f"Run 1: {len(times1)} time steps")
-        print(f"Run 2: {len(times2)} time steps")
-
-    # Normalize times to numeric format for comparison
-    times1_numeric = normalize_times(times1)
-    times2_numeric = normalize_times(times2)
-
-    # Determine which is shorter and use its time range as x-axis limits
-    if len(times1_numeric) <= len(times2_numeric):
-        ref_times = times1
-        ref_times_numeric = times1_numeric
+    # Load pickle files and select the requested variable from each
+    runs = []
+    for d, label in zip(dirs, labels):
+        pkl = os.path.join(d, PKL_NAME)
+        if not os.path.exists(pkl):
+            print(f"Skipping missing file: {pkl}")
+            continue
         if args.verbose:
-            print(f"Using time range from Run 1 ({len(times1)} steps)")
+            print(f"Loading {pkl}...")
+        data = load_pickle(pkl)
+        if var_index >= len(data):
+            raise SystemExit(f"{pkl} has no '{args.var}' entry, rerun remixTimeSeries to regenerate it.")
+        var = data[var_index]
+        # Drop the first step, it is generally a startup artifact (as in remixTimeSeries)
+        times = np.asarray(data[3][1:])
+        var = {**var, "NORTH": np.asarray(var["NORTH"][1:]), "SOUTH": np.asarray(var["SOUTH"][1:])}
+        if args.verbose:
+            print(f"{label}: {len(times)} time steps")
+        runs.append((label, var, times))
+
+    if not runs:
+        raise SystemExit(f"No {PKL_NAME} found in any of the given directories.")
+
+    var0 = runs[0][1]
+    var_name = var0.get("name", args.var)
+    var_units = var0.get("units", "")
+    if args.verbose:
+        print(f"Plotting variable: {var_name}")
+
+    # Determine x-axis limits from the start/end times of all runs
+    starts = [times.min() for _, _, times in runs]
+    ends = [times.max() for _, _, times in runs]
+    if trange == "common":
+        tmin, tmax = max(starts), min(ends)
+        if tmin > tmax:
+            raise SystemExit("Runs have no overlapping time range, try --trange full.")
+    elif trange == "full":
+        tmin, tmax = min(starts), max(ends)
     else:
-        ref_times = times2
-        ref_times_numeric = times2_numeric
-        if args.verbose:
-            print(f"Using time range from Run 2 ({len(times2)} steps)")
+        tmin, tmax = trange
+
+    # Truncate each run to the plotted window so y-limits reflect only plotted data
+    if trange != "full":
+        for i, (label, var, times) in enumerate(runs):
+            I = (times >= tmin) & (times <= tmax)
+            if not I.any():
+                print(f"WARNING: {label} has no data between {tmin} and {tmax}")
+            runs[i] = (label, {**var, "NORTH": var["NORTH"][I], "SOUTH": var["SOUTH"][I]}, times[I])
+    if args.verbose:
+        mode = trange if isinstance(trange, str) else "user"
+        print(f"Using {mode} time range: {tmin} to {tmax}")
 
     # Create figure with two panels (North and South)
     fig, axes = plt.subplots(2, 1, figsize=(12, 8), facecolor="white")
-    fig.suptitle(f"Comparison: {var1.get('name', args.var)} [NORTH / SOUTH]", fontsize=14, fontweight="bold")
+    fig.suptitle(f"Comparison: {var_name} [NORTH / SOUTH]", fontsize=14, fontweight="bold")
 
-    # Northern hemisphere (top panel)
-    ax_n = axes[0]
-    ax_n.plot(times1, var1["NORTH"], label=args.label1, linewidth=2, marker="o", markersize=3)
-    ax_n.plot(times2, var2["NORTH"], label=args.label2, linewidth=2, marker="s", markersize=3)
-    ax_n.set_ylabel(f"{var1.get('name', args.var)} [{var1.get('units', '')}]")
-    ax_n.set_title("Northern Hemisphere")
-    ax_n.grid(True, alpha=0.3)
-    ax_n.legend(loc="best")
-    ax_n.set_facecolor("white")
-
-    # Southern hemisphere (bottom panel)
-    ax_s = axes[1]
-    ax_s.plot(times1, var1["SOUTH"], label=args.label1, linewidth=2, marker="o", markersize=3)
-    ax_s.plot(times2, var2["SOUTH"], label=args.label2, linewidth=2, marker="s", markersize=3)
-    ax_s.set_ylabel(f"{var1.get('name', args.var)} [{var1.get('units', '')}]")
-    ax_s.set_title("Southern Hemisphere")
-    ax_s.grid(True, alpha=0.3)
-    ax_s.legend(loc="best")
-    ax_s.set_facecolor("white")
-
-    # Set x-axis limits to the shorter time range
-    ax_n.set_xlim(ref_times[0], ref_times[-1])
-    ax_s.set_xlim(ref_times[0], ref_times[-1])
+    for ax, hemi, title in zip(axes, ["NORTH", "SOUTH"], ["Northern Hemisphere", "Southern Hemisphere"]):
+        for label, var, times in runs:
+            ax.plot(times, var[hemi], label=label, linewidth=2)
+        ax.set_ylabel(f"{var_name} [{var_units}]")
+        ax.set_title(title)
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="best")
+        ax.set_facecolor("white")
+        ax.set_xlim(tmin, tmax)
 
     # Format x-axis as time if applicable
-    kv.SetAxDate(ax_s)
-    ax_n.set_xticklabels([])
+    kv.SetAxDate(axes[1])
+    axes[0].set_xticklabels([])
 
     fig.tight_layout(pad=1.0)
 
-    png_path = f"{args.out_prefix}.png"
+    png_path = f"{args.out_prefix}_{args.var}.png"
     if args.verbose:
         print(f"Saving to {png_path}...")
     fig.savefig(
