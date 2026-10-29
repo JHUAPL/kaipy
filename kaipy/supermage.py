@@ -21,7 +21,12 @@ import pandas as pd
 # Kaipy modules
 #### NEED TO POINT TO SUPERMAG API SCRIPT
 #### /glade/p/hao/msphere/gamshare/supermag/supermag_api.py 
-import supermag_api as smapi
+try:
+    # pip supermag-api package keeps the functions in a submodule
+    from supermag_api import supermag_api as smapi
+except ImportError:
+    # standalone supermag_api.py on sys.path
+    import supermag_api as smapi
 ####
 
 # this warning is very annoying
@@ -171,49 +176,24 @@ def FetchSMData(user, start, numofdays, savefolder, badfrac=0.1, nanflags=True, 
 
         #ZZZ
         status, stations = smapi.SuperMAGGetInventory(user, startstr, extent = 86400*numofdays)
+        fetch_args = [(user,startstr,numofdays,smFlags,badfrac,station) for station in stations]
         if (ncpus == 1):
-            for iii in stations:
-                print("Fetching: ", iii)
-                #ZZZ
-
-                status, A = smapi.SuperMAGGetData(user, startstr, extent=86400*numofdays,
-                                            flagstring=smFlags, station = iii, FORMAT = 'list')
-
-                if status:
-                    quickvals = np.array([x['N']['nez'] for x in A])
-
-                    # get rid of data if too many bad values
-                    if np.sum(quickvals>999990.0) >= badfrac*len(quickvals):
-                        if np.shape(A)[0] == 0:
-                            A = np.array(['BAD'] * numofdays * 1440)
-                        idx_stage = np.zeros(len(A), dtype = bool)
-                    else:
-                        idx_stage = np.ones(len(A), dtype = bool)
-
-                    STATUS.append(status)
-                    for item in A:
-                        master.append(item)
-                    for item in idx_stage:
-                        badindex.append(item)
-                else:
-                    STATUS.append(status)
-                    badindex.append(False)
-                    master.append(['BAD'])
+            results = [doFetch(*fargs) for fargs in fetch_args]
         elif (ncpus > 1):
-
-            fetch_args = [(user,startstr,numofdays,smFlags,badfrac,station) for station in stations]
-
             with Pool(processes=ncpus) as pool:
                 results = pool.starmap(doFetch, fetch_args)
-
-            STATUS, badindex, master = zip(*results)
-
         else:
             print("Error invalid ncpu count: ",ncpus)
 
-        badindex = np.array(badindex)
-        master = np.array(master)[badindex]
-        stations = np.array(stations)[badindex]
+        STATUS, badindex, master = zip(*results)
+
+        # Keep only good stations, filtered as lists since failed stations
+        # return a different number of records than good ones
+        skipped = [s.strip() for s, good in zip(stations, badindex) if not good]
+        if skipped:
+            print(f"Skipping {len(skipped)} stations with failed fetches or too much bad data: {skipped}")
+        master = [m for m, good in zip(master, badindex) if good]
+        stations = [s for s, good in zip(stations, badindex) if good]
 
         print("Done Fetching")
 
@@ -239,9 +219,10 @@ def FetchSMData(user, start, numofdays, savefolder, badfrac=0.1, nanflags=True, 
     glon = np.array([rr[x][0]['glon'] for x in sitenames])
     glon[glon>180] -= 360 
     glat = np.array([rr[x][0]['glat'] for x in sitenames])
-    mlon = np.array([rr[x][0]['mlon'] for x in sitenames])
-    mlat = np.array([rr[x][0]['mlat'] for x in sitenames])
     mcolat = np.array([rr[x][0]['mcolat'] for x in sitenames])
+    # Newer SuperMAG downloads no longer include mlon/mlat, only mcolat
+    mlon = np.array([rr[x][0].get('mlon', np.nan) for x in sitenames])
+    mlat = np.array([rr[x][0].get('mlat', 90.0 - rr[x][0]['mcolat']) for x in sitenames])
 
     BNm = np.zeros((len(timedate), len(sitenames)))
 
@@ -308,8 +289,6 @@ def doFetch(user, startstr, numofdays, smFlags, badfrac, iii):
         # get rid of data if too many bad values
         if np.sum(quickvals>999990.0) >= badfrac*len(quickvals):
             badindex = False
-            if np.shape(A)[0] == 0:
-                A = np.array(['BAD'] * numofdays * 1440)
         else:
             badindex = True
 
