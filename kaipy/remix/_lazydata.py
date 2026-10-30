@@ -26,9 +26,15 @@ class LazyStepData(collections.abc.Mapping):
 	and may override `_discover`/`_path_for` for any additional structure
 	(e.g. kaipy.remix.volt's nested 'TubeShell' group).
 
-	Nothing is read at construction time beyond cheap key-name metadata
-	(`f[group].keys()`, no dataset access). Every dataset is read from the
-	HDF5 file only when actually requested, via `__getitem__` (one dataset)
+	Cached arrays are marked read-only (numpy `writeable=False`), since the
+	same array is handed out to every caller (and to both hemispheres via
+	views). Code that needs to modify data must copy it first; an in-place
+	write raises ValueError rather than silently corrupting the cache.
+
+	Nothing is read (and the file is not even opened) at construction time.
+	The Step's dataset names are discovered during the first file open,
+	together with whatever data that open was for. Every dataset is read
+	from the HDF5 file only when actually requested, via `__getitem__` (one dataset)
 	or `preload` (several, in one open/close cycle), then cached in memory
 	for the lifetime of this object.
 
@@ -52,9 +58,19 @@ class LazyStepData(collections.abc.Mapping):
 		self.step = step
 		self._group = 'Step#%d' % step
 		self._cache = {}
-		with h5py.File(h5file, 'r') as f:
-			self._step_keys = frozenset(f[self._group].keys()) - self._root_keys
-			self._discover(f)
+		self._attrs = {}
+		self._step_keys = None  # discovered on first file open
+
+	def _ensure_discovered(self, f=None):
+		"""Discover the Step's dataset names (opening the file if `f` is not given)."""
+		if self._step_keys is not None:
+			return
+		if f is None:
+			with h5py.File(self.h5file, 'r') as f:
+				self._ensure_discovered(f)
+			return
+		self._step_keys = frozenset(f[self._group].keys()) - self._root_keys
+		self._discover(f)
 
 	def _discover(self, f):
 		"""Hook for subclasses to gather extra metadata (open file `f`, no data read)."""
@@ -68,10 +84,18 @@ class LazyStepData(collections.abc.Mapping):
 		"""Hook for subclasses with dataset names beyond root/_step_keys (e.g. nested groups)."""
 		return frozenset()
 
+	def _store(self, key, data):
+		data.flags.writeable = False
+		self._cache[key] = data
+		return data
+
 	def __getitem__(self, key):
 		if key in self._cache:
 			return self._cache[key]
 		with h5py.File(self.h5file, 'r') as f:
+			self._ensure_discovered(f)
+			if key in self._cache:  # e.g. grid keys read by _discover
+				return self._cache[key]
 			if key in self._root_keys:
 				data = f[key][:]
 			else:
@@ -79,29 +103,65 @@ class LazyStepData(collections.abc.Mapping):
 				if path is None:
 					raise KeyError(key)
 				data = f[self._group][path][:]
-		self._cache[key] = data
-		return data
+		return self._store(key, data)
 
 	def preload(self, keys):
-		"""Load multiple datasets in a single HDF5 open/close cycle."""
-		missing = [k for k in keys if k not in self._cache and k in self]
-		if not missing:
-			return
+		"""
+		Load multiple datasets in a single HDF5 open/close cycle. `keys` may
+		also be a callable returning them, evaluated once the dataset names
+		are known (inside that same open, if the file had to be opened to
+		discover them).
+		"""
+		if self._step_keys is not None:
+			if callable(keys):
+				keys = keys()
+			if all(k in self._cache or k not in self for k in keys):
+				return
 		with h5py.File(self.h5file, 'r') as f:
+			self._ensure_discovered(f)
+			if callable(keys):
+				keys = keys()
+			missing = [k for k in keys if k not in self._cache and k in self]
 			step_group = f[self._group]
 			for key in missing:
 				if key in self._root_keys:
-					self._cache[key] = f[key][:]
+					self._store(key, f[key][:])
 				else:
-					self._cache[key] = step_group[self._path_for(key)][:]
+					self._store(key, step_group[self._path_for(key)][:])
+
+	def dataset_names(self):
+		"""Names of the per-Step datasets (excluding root-level grid keys)."""
+		self._ensure_discovered()
+		return self._step_keys | self._extra_keys()
+
+	def attrs(self, key):
+		"""HDF5 attributes of dataset `key` (e.g. 'Units'), with bytes decoded. Cached; no data read."""
+		if key not in self._attrs:
+			with h5py.File(self.h5file, 'r') as f:
+				self._ensure_discovered(f)
+				if key in self._root_keys:
+					obj = f[key]
+				else:
+					path = self._path_for(key)
+					if path is None:
+						raise KeyError(key)
+					obj = f[self._group][path]
+				self._attrs[key] = {
+					k: (v.decode() if isinstance(v, bytes) else v) for k, v in obj.attrs.items()
+				}
+		return self._attrs[key]
 
 	def __contains__(self, key):
 		# Checked against cached keys and known dataset names (cheap, no
 		# file I/O) rather than the default Mapping.__contains__, which
 		# would trigger a full read just to answer a membership test.
-		return key in self._cache or key in self._root_keys or self._path_for(key) is not None
+		if key in self._cache or key in self._root_keys:
+			return True
+		self._ensure_discovered()
+		return self._path_for(key) is not None
 
 	def __iter__(self):
+		self._ensure_discovered()
 		return iter(set(self._cache) | self._root_keys | self._step_keys | self._extra_keys())
 
 	def __len__(self):

@@ -238,6 +238,9 @@ def makePlot(i, remixFile, nStp, args, varDict):
         # Initialize the remix object based on the current hemisphere.
         if precip:
             ion.init_vars(h,sliced='precip')
+        elif do_MNDF or do_GTYPE or nPP > 0:
+            # amtype/gtype/npsp (needed by these overlays) are only loaded with 'all'
+            ion.init_vars(h,sliced='all')
         else:
             ion.init_vars(h,sliced='pot')
 

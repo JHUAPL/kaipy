@@ -73,9 +73,12 @@ def split_hemisphere(arr, hemisphere, theta_axis):
 
 	The array is assumed to span colatitude (theta) from 0 (north pole) to
 	pi (south pole) along `theta_axis`, split evenly at the midpoint of that
-	axis (the two halves need not meet at an exactly shared point; each
-	hemisphere owns its own near-equator boundary element, same as the
-	legacy per-hemisphere REMIX files). The northern half is returned as-is
+	axis. With an even length (e.g. the DK grid), the two halves need not
+	meet at an exactly shared point; each hemisphere owns its own
+	near-equator boundary element, same as the legacy per-hemisphere REMIX
+	files. With an odd length (e.g. the Volt grid), the middle element lies
+	on the equator itself and is included in both hemispheres, so they
+	have the same size. The northern half is returned as-is
 	(already ascending pole -> equator along `theta_axis`). The southern
 	half is reversed along `theta_axis` so that it is also ordered pole
 	(index 0) -> equator (index -1), matching the northern convention.
@@ -94,7 +97,7 @@ def split_hemisphere(arr, hemisphere, theta_axis):
 	half = n // 2
 
 	north_idx = [slice(None)] * arr.ndim
-	north_idx[theta_axis] = slice(0, half)
+	north_idx[theta_axis] = slice(0, n - half)  # includes the equator if n is odd
 
 	south_idx = [slice(None)] * arr.ndim
 	south_idx[theta_axis] = slice(half, n)
@@ -151,10 +154,15 @@ def polar_efield(Psi, r, phi, theta_axis, phi_axis, ri, context=''):
 		(etheta, ephi): E-field components, same shape as `Psi`.
 	"""
 	theta_colat = np.arcsin(np.clip(r, -1., 1.))
+	# phi jumps by ~2pi at the periodic seam (_grid_to_spherical shifts the
+	# first column to just below 0, and close_phi_loop's appended column
+	# repeats it); unwrap so the differences there are one grid spacing,
+	# not ~2pi, which would otherwise suppress ephi along the seam.
+	phi_u = np.unwrap(phi, axis=phi_axis)
 
 	with np.errstate(divide='ignore', invalid='ignore'):
 		dPsi_dtheta = np.gradient(Psi, axis=theta_axis) / np.gradient(theta_colat, axis=theta_axis)
-		dPsi_dphi = np.gradient(Psi, axis=phi_axis) / np.gradient(phi, axis=phi_axis)
+		dPsi_dphi = np.gradient(Psi, axis=phi_axis) / np.gradient(phi_u, axis=phi_axis)
 
 	def _ring(idx):
 		"""Index at a fixed position along theta_axis (all of phi_axis)."""
@@ -292,7 +300,7 @@ def plot_polar_field(ax, r, theta, data, vmin, vmax, cmap, cblabel,
 					  potential=None, potential_vmin=None, potential_vmax=None,
 					  tOff=np.pi / 2., norm=None,
 					  cbtick_abs=False, mono_diffuse_max=None, min_lat=45.,
-					  r_edge=None, theta_edge=None):
+					  r_edge=None, theta_edge=None, doInset=False):
 	"""
 	Draw one hemisphere's worth of a collocated (r, theta, data) field on a
 	polar Axes, with the same visual conventions (grid circles, hour labels,
@@ -347,6 +355,11 @@ def plot_polar_field(ax, r, theta, data, vmin, vmax, cmap, cblabel,
 			view (grid circles, hour labels, and axis radial limit) is
 			cropped to this latitude, though `data` itself is not sliced
 			(it is still fully computed/passed in for the whole hemisphere).
+		doInset (bool): Draw a small inset panel in the style of
+			kaipy.remix.remix.remix.plot(doInset=True): no colorbar or text
+			annotations, thin lines, circles at 15/30/45 degrees colatitude
+			(only 45 labelled) and no hour labels. Pass tOff=0 for that
+			plot's orientation.
 
 	Returns:
 		matplotlib.axes.Axes: The same `ax` that was passed in.
@@ -374,9 +387,9 @@ def plot_polar_field(ax, r, theta, data, vmin, vmax, cmap, cblabel,
 		# seam, most noticeable when the potential is small and there's
 		# little other contour structure to hide it among.
 		theta_u = np.unwrap(np.unwrap(theta + tOff, axis=0), axis=1)
-		ax.contour(theta_u, r, potential, levels=levels, colors='black', linewidths=0.5)
+		ax.contour(theta_u, r, potential, levels=levels, colors='black', linewidths=0.25 if doInset else 0.5)
 
-	if doCB:
+	if doCB and not doInset:
 		orientation = 'vertical' if doCBVert else 'horizontal'
 		cb = ax.get_figure().colorbar(p, ax=ax, pad=0.1, shrink=0.85, orientation=orientation)
 		cb.set_label(cblabel)
@@ -389,7 +402,9 @@ def plot_polar_field(ax, r, theta, data, vmin, vmax, cmap, cblabel,
 	# slicing the underlying data).
 	r_limit = np.cos(np.radians(min_lat))
 
-	if mono_diffuse_max is not None:
+	if doInset:
+		pass
+	elif mono_diffuse_max is not None:
 		mono_max, diff_max = mono_diffuse_max
 		ax.text(75. * np.pi / 180., 1.1 * r_limit, ('Mono max: ' + format_str) % mono_max)
 		ax.text(-77. * np.pi / 180., 1.1 * r_limit, ('Diff max: ' + format_str) % diff_max)
@@ -397,24 +412,31 @@ def plot_polar_field(ax, r, theta, data, vmin, vmax, cmap, cblabel,
 		ax.text(-75. * np.pi / 180., 1.2 * r_limit, ('min: ' + format_str + '\nmax: ' + format_str) %
 				(data.min(), data.max()))
 
-	if potential is not None:
+	if potential is not None and not doInset:
 		# Potential's own min/max, same position/style as
 		# kaipy.remix.remix.remix.plot's potential_overplot.
 		ax.text(73. * np.pi / 180., 1.03 * r_limit, ('min: ' + format_str + '\nmax: ' + format_str) %
 				(potential.min(), potential.max()))
 
-	# Grid circles every 10 degrees of latitude, from 80 degrees latitude
-	# (10 degrees colatitude) down to min_lat.
-	circle_list = list(range(10, int(90. - min_lat) + 1, 10))
-	lbls = [str(elem) + u'\xb0' for elem in circle_list]
-	hour_labels = ['06', '12', '18', '00']
+	if doInset:
+		circle_list = [15, 30, 45]
+		lbls = ['', '', str(45) + u'\xb0']
+		hour_labels = ['', '', '', '']
+		lblclr, LW = 'silver', 0.25
+	else:
+		# Grid circles every 10 degrees of latitude, from 80 degrees latitude
+		# (10 degrees colatitude) down to min_lat.
+		circle_list = list(range(10, int(90. - min_lat) + 1, 10))
+		lbls = [str(elem) + u'\xb0' for elem in circle_list]
+		hour_labels = ['06', '12', '18', '00']
+		lblclr, LW = 'black', 1.0
 	circles = np.sin(np.array(circle_list) * np.pi / 180.)
 
 	plt.sca(ax)
 	plt.thetagrids((0., 90., 180., 270.), hour_labels)
-	plt.rgrids(circles, lbls, fontsize=8, color='black')
+	plt.rgrids(circles, lbls, fontsize=8, color=lblclr)
 
-	ax.grid(True, linewidth=1.0)
+	ax.grid(True, linewidth=LW)
 	ax.axis([0, 2 * np.pi, 0, r_limit])
 
 	return ax

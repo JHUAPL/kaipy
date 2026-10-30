@@ -14,6 +14,7 @@ import kaipy.kaiViz as kv
 import kaipy.kaiTools as kt
 import kaipy.gamera.magsphere as msph
 import kaipy.remix.remix as remix
+from kaipy.remix._ionoreader import GlobalGridReader
 
 
 dbMax = 25.0
@@ -641,24 +642,52 @@ def AddIonBoxes(gs, ion):
 
 	Args:
 		gs (GridSpec): The GridSpec object to which the ion boxes will be added.
-		ion: The ion object.
+		ion: The ion object: a kaipy.remix.remix.remix reader of a legacy mix
+			file, or a kaipy.remix.volt.volt reader of a split-apart Voltron run.
 
 	Returns:
-		None
+		list: The [northern, southern] polar Axes that were added, so that
+		callers reusing one figure across frames can remove them.
 	"""
 	gsRM = gs.subgridspec(20, 20)
 
 	wXY = 6
 	dX = 1
 	dY = 1
+	cells = {'NORTH': gsRM[dY:dY+wXY, dX:dX+wXY],    # Northern
+			 'SOUTH': gsRM[-dY-wXY:-dY, dX:dX+wXY]}  # Southern
 
-	# Northern
-	ion.init_vars('NORTH')
-	ax = ion.plot('current', gs=gsRM[dY:dY+wXY, dX:dX+wXY], doInset=True)
+	axs = []
+	for h in ('NORTH', 'SOUTH'):
+		if isinstance(ion, GlobalGridReader):
+			if not ion.Initialized:
+				ion.init_vars(['current', 'potential'])
+			# min_lat=40 roughly matches the extent of the legacy mix grid's insets
+			axs.append(ion.plot('current', gs=cells[h], doInset=True, hemisphere=h, min_lat=40.))
+		else:
+			ion.init_vars(h, sliced='pot')
+			axs.append(ion.plot('current', gs=cells[h], doInset=True))
+	return axs
 
-	# Southern
-	ion.init_vars('SOUTH')
-	ax = ion.plot('current', gs=gsRM[-dY-wXY:-dY, dX:dX+wXY], doInset=True)
+def GetIonCPCP(ion):
+	"""
+	Cross polar cap potential [kV] of each hemisphere, as the max - min of
+	the reader's potential (e.g. for a Volt file, which, unlike the legacy
+	mix file, does not store nCPCP/sCPCP).
+
+	Args:
+		ion: A kaipy.remix reader (remix, volt or dk) that has been
+			initialized (see AddIonBoxes).
+
+	Returns:
+		list: [North, South] CPCP in kV.
+	"""
+	cpcp = []
+	for h in ('NORTH', 'SOUTH'):
+		ion.set_hemisphere(h)
+		pot = ion['potential']
+		cpcp.append(pot.max() - pot.min())
+	return cpcp
 
 def plotPlane(gsph, data, xyBds, Ax, AxCB, var='D', vMin=None, vMax=None, doDeco=True, cmap='viridis', doLog=False, midp=None, doVert=False):
 	"""

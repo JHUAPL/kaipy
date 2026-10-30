@@ -70,41 +70,44 @@ def create_command_line_parser():
 
     return parser
 
-def process_id(remixFile, Id, hemi, areaMixGrid):
+def process_id(remixFile, Id, areaMixGrid):
     """
-    Process a single time step for a given hemisphere.
+    Process a single time step for both hemispheres.
 
     Args:
         remixFile (str): Path to the remix HDF5 file.
         Id (int): Time step identifier.
-        hemi (str): Hemisphere ('NORTH' or 'SOUTH').
         areaMixGrid (np.ndarray): Area grid for integration.
 
     Returns:
-        tuple: (Id, cpcp_val, ipfac_val, hp_val, jh_val)
+        tuple: (Id, {hemi: (cpcp_val, ipfac_val, hp_val, jh_val)})
     """
-    # Load the remix data for this time step and hemisphere
+    # Load the remix data for this time step (read once, used for both
+    # hemispheres; 'pot' holds everything needed below)
     ion = remix.remix(remixFile, Id)
-    ion.init_vars(hemi)
+    vals = {}
+    for hemi in ('NORTH', 'SOUTH'):
+        ion.init_vars(hemi, sliced='pot')
 
-    # Cross polar cap potential (CPCP)
-    pot = ion.variables['potential']['data']
-    cpcp_val = np.max(pot) - np.min(pot)
+        # Cross polar cap potential (CPCP)
+        pot = ion.variables['potential']['data']
+        cpcp_val = np.max(pot) - np.min(pot)
 
-    # Integrated Positive Field-Aligned Current (FAC)
-    fac = ion.variables['current']['data']
-    fac[fac < 0] = 0.0
-    ipfac_val = (areaMixGrid * fac).sum() / 1.0e12  # Convert to MA
+        # Integrated Positive Field-Aligned Current (FAC)
+        fac = np.clip(ion.variables['current']['data'], 0.0, None)  # upward FAC only
+        ipfac_val = (areaMixGrid * fac).sum() / 1.0e12  # Convert to MA
 
-    # Hemispheric Power (HP)
-    flux = ion.variables['flux']['data']
-    energy = ion.variables['energy']['data']
-    hp_val = (areaMixGrid * energy * flux).sum() * 1.6e-21  # Convert to GW
+        # Hemispheric Power (HP)
+        flux = ion.variables['flux']['data']
+        energy = ion.variables['energy']['data']
+        hp_val = (areaMixGrid * energy * flux).sum() * 1.6e-21  # Convert to GW
 
-    # Joule Heating (JH), SigmaP * E^2 integrated over the hemisphere
-    jh_val = (areaMixGrid * ion.joule()).sum() / 1.0e9  # W/m^2 -> GW
+        # Joule Heating (JH), SigmaP * E^2 integrated over the hemisphere
+        jh_val = (areaMixGrid * ion.joule()).sum() / 1.0e9  # W/m^2 -> GW
 
-    return Id, cpcp_val, ipfac_val, hp_val, jh_val
+        vals[hemi] = (cpcp_val, ipfac_val, hp_val, jh_val)
+
+    return Id, vals
 
 def main():
     # Parse command-line arguments
@@ -129,31 +132,31 @@ def main():
 
     # Read the data and calculate the integrated quantities for each hemisphere
     ri = 6500.0e3  # Earth's radius in meters
-    for hemi in hemispheres:
-        # Initialize the remix object for the first time step to get grid info
-        ion = remix.remix(remixFile, sIds.min())
-        ion.init_vars(hemi)
-        x = ion.ion['X']
-        y = ion.ion['Y']
-        areaMixGrid = ion.calcFaceAreas(x, y) * ri * ri  # Area grid for integration
+    # Grid info (the same grid for every step and both hemispheres)
+    ion = remix.remix(remixFile, sIds.min())
+    x = ion.ion['X']
+    y = ion.ion['Y']
+    areaMixGrid = ion.calcFaceAreas(x, y) * ri * ri  # Area grid for integration
 
-        # Use a process pool to parallelize the calculation over all time steps
-        with ProcessPoolExecutor() as executor:
-            futures = []
-            for Id in sorted(sIds):
-                # Submit each time step for processing
-                futures.append(executor.submit(process_id, remixFile, Id, hemi, areaMixGrid))
+    # Use a process pool to parallelize the calculation over all time steps
+    with ProcessPoolExecutor() as executor:
+        futures = []
+        for Id in sorted(sIds):
+            # Submit each time step for processing
+            futures.append(executor.submit(process_id, remixFile, Id, areaMixGrid))
 
-            results = []
-            # Collect results as they complete, with a progress bar
-            for future in tqdm(as_completed(futures), total=len(futures), desc=f'Processing {hemi}'):
-                results.append(future.result())  # result is (Id, cpcp_val, ipfac_val, hp_val, jh_val)
+        results = []
+        # Collect results as they complete, with a progress bar
+        for future in tqdm(as_completed(futures), total=len(futures), desc='Processing'):
+            results.append(future.result())  # result is (Id, {hemi: (cpcp, ipfac, hp, jh)})
 
-            # Sort results by Id to maintain time order
-            results.sort(key=lambda x: x[0])
+        # Sort results by Id to maintain time order
+        results.sort(key=lambda x: x[0])
 
-            # Unpack results into the dictionaries
-            for Id_val, cpcp_val, ipfac_val, hp_val, jh_val in results:
+        # Unpack results into the dictionaries
+        for Id_val, vals in results:
+            for hemi in hemispheres:
+                cpcp_val, ipfac_val, hp_val, jh_val = vals[hemi]
                 cpcp[hemi].append(cpcp_val)
                 ipfac[hemi].append(ipfac_val)
                 hp[hemi].append(hp_val)

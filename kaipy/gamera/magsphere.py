@@ -469,7 +469,7 @@ class GamsphPipe(GameraPipe):
 		else:
 			Ax.text(xy[0], xy[1], SWStr, color=cLab, fontsize=fs, transform=Ax.transAxes, family=ffam, bbox=dict(boxstyle="round", fc=dBoxC))
 	
-	def AddCPCP(self, n, Ax, xy=[0.9,0.95], cLab=dLabC, fs=dLabFS, doBox=True, BoxC=dBoxC):
+	def AddCPCP(self, n, Ax, xy=[0.9,0.95], cLab=dLabC, fs=dLabFS, doBox=True, BoxC=dBoxC, cpcp=None):
 		"""
 		Adds CPCP (North/South) text to the given Axes object.
 
@@ -481,8 +481,11 @@ class GamsphPipe(GameraPipe):
 			fs (float, optional): The font size of the text. Default is dLabFS.
 			doBox (bool, optional): Whether to add a rounded box around the text. Default is True.
 			BoxC (str, optional): The color of the box. Default is dBoxC.
+			cpcp (list, optional): [North, South] CPCP in kV to show instead of
+				the ReMIX values for step n (e.g. kaipy.gamera.msphViz.GetIonCPCP).
 		"""
-		cpcp = self.GetCPCP(n)
+		if cpcp is None:
+			cpcp = self.GetCPCP(n)
 		tStr = "CPCP   (North/South)\n%6.2f / %6.2f [kV]" % (cpcp[0], cpcp[1])
 		if (doBox):
 			Ax.text(xy[0], xy[1], tStr, color=cLab, fontsize=fs, transform=Ax.transAxes, family=ffam, bbox=dict(boxstyle="round", fc=dBoxC))

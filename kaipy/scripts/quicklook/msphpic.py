@@ -39,6 +39,7 @@ import kaipy.kaiViz as kv
 import kaipy.kaiTools as ktools
 import kaipy.kdefs as kdefs
 import kaipy.remix.remix as remix
+import kaipy.remix.volt as volt
 import kaipy.raiju.raijuViz as rv
 from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus_for_grid, imap_unordered_with_timeout
 
@@ -224,6 +225,8 @@ def makePlot(i,spacecraft,nStp, args, varDict):
     rcmdata = varDict.get('rcmdata', None)
     raiI = varDict.get('raiI', None)
     rmxChk = varDict.get('rmxChk', None)
+    doVOLT = varDict.get('doVOLT', False)
+    voltChk = varDict.get('voltChk', None)
     gsph = varDict.get('gsph', None)
     xyBds = varDict.get('xyBds', None)
     branch = varDict.get('branch', 'unknown')
@@ -252,12 +255,16 @@ def makePlot(i,spacecraft,nStp, args, varDict):
     # Init figure
     fig = plt.figure(figsize=figSz)
 
-    # Open remix data if available.
-    if doMIX:
+    # Open the ionosphere data if available: Volt (split-apart Voltron run)
+    # is preferred over the legacy ReMIX file.
+    ion = None
+    if doVOLT:
+        ion = volt.volt(voltChk, nStp)
+    elif doMIX:
         print("Found ReMIX data")
         ion = remix.remix(rmxChk, nStp)
-        if debug:
-            print("ion = %s" % ion)
+    if debug:
+        print("ion = %s" % ion)
 
     gs = gridspec.GridSpec(3, 6, height_ratios=[20, 1, 1], hspace=0.025)
     if debug:
@@ -278,8 +285,9 @@ def makePlot(i,spacecraft,nStp, args, varDict):
         print("AxC3 = %s" % AxC3)
 
     # Create the field-aligned current colorbar on Axes #2.
+    facMax = ion.variables['current']['max'] if ion is not None else remix.facMax
     cbM = kv.genCB(
-        AxC2, kv.genNorm(remix.facMax), "FAC", cM=remix.facCM, Ntk=4
+        AxC2, kv.genNorm(facMax), "FAC", cM=remix.facCM, Ntk=4
     )
     AxC2.xaxis.set_ticks_position('top')
     if debug:
@@ -320,10 +328,12 @@ def makePlot(i,spacecraft,nStp, args, varDict):
             # Show the IM region as a box.
         addIMBox(AxL,inset_bnds)
 
-    # Plot the REMIX data, if requested.
-    if doIon:
-        gsph.AddCPCP(nStp, AxR, xy=[0.610, 0.925])
+    # Plot the ionosphere (Volt or REMIX) data, if requested and available.
+    if doIon and ion is not None:
         mviz.AddIonBoxes(gs[0, 3:], ion)
+        # Volt files don't store CPCP, so compute it from the potential
+        cpcp = mviz.GetIonCPCP(ion) if doVOLT else None
+        gsph.AddCPCP(nStp, AxR, xy=[0.610, 0.925], cpcp=cpcp)
 
     # Show the MPI decomposition, if requested.
     if doMPI:
@@ -410,8 +420,21 @@ def makePlot(i,spacecraft,nStp, args, varDict):
     plt.close(fig)
 
 
+# Per-run data shared by every frame (varDict holds gsph/rcmdata/raiI, which
+# can be large). It is handed to each worker once through the Pool
+# initializer instead of being pickled into every task tuple; with the
+# default 'fork' start method the worker simply inherits it.
+_sharedVarDict = None
+
+
+def _init_worker(varDict):
+    global _sharedVarDict
+    _sharedVarDict = varDict
+
+
 def makePlot_wrapper(args_tuple):
-    return makePlot(*args_tuple)
+    i, spacecraft, nStp, args = args_tuple
+    return makePlot(i, spacecraft, nStp, args, _sharedVarDict)
 
 
 def main():
@@ -464,17 +487,25 @@ def main():
     if debug:
         print("imName = %s" % imName)
 
-    # Check for the presence of remix results.
+    # Check for the presence of remix results, and of Volt results from a
+    # split-apart Voltron run (preferred for the ionosphere panels).
     rmxChk = os.path.join(fdir, "%s.mix.h5" % ftag)
     doMIX = os.path.exists(rmxChk)
+    voltChk = os.path.join(fdir, "%s.volt.h5" % ftag)
+    doVOLT = os.path.exists(voltChk)
     if debug:
         print("rmxChk = %s" % rmxChk)
         print("doMIX = %s" % doMIX)
+        print("voltChk = %s" % voltChk)
+        print("doVOLT = %s" % doVOLT)
+    if doVOLT:
+        print("Found Volt data")
 
     # Get branch/hash info
-    if doMIX:
-        branch = kh5.GetBranch(rmxChk)
-        githash = kh5.GetHash(rmxChk)
+    branch, githash = 'unknown', 'unknown'
+    if doVOLT or doMIX:
+        branch = kh5.GetBranch(voltChk if doVOLT else rmxChk)
+        githash = kh5.GetHash(voltChk if doVOLT else rmxChk)
         if debug:
             print(f'branch/commit: {branch}/{githash}')
 
@@ -519,6 +550,8 @@ def main():
             'rcmdata': rcmdata,
             'raiI': raiI,
             'rmxChk': rmxChk,
+            'doVOLT': doVOLT,
+            'voltChk': voltChk,
             'gsph': gsph,
             'xyBds': xyBds,
             'branch': branch,
@@ -553,6 +586,8 @@ def main():
                     'rcmdata': rcmdata,
                     'raiI': raiI,
                     'rmxChk': rmxChk,
+                    'doVOLT': doVOLT,
+                    'voltChk': voltChk,
                     'gsph': gsph,
                     'xyBds': xyBds,
                     'branch': branch,
@@ -572,6 +607,8 @@ def main():
                 'rcmdata': rcmdata,
                 'raiI': raiI,
                 'rmxChk': rmxChk,
+                'doVOLT': doVOLT,
+                'voltChk': voltChk,
                 'gsph': gsph,
                 'xyBds': xyBds,
                 'branch': branch,
@@ -580,7 +617,7 @@ def main():
                 'imName': imName
             }
             # Make list of parallel arguments
-            ag = [(i, spacecraft, nStp, args, varDict) for i, nStp in enumerate(sIds)]
+            ag = [(i, spacecraft, nStp, args) for i, nStp in enumerate(sIds)]
             # Cap at 2x this job's CPU affinity mask (the real allocation
             # on whatever node it landed on -- see allocated_cpu_count's
             # docstring). Empirically profiled (via raijupic.py) on a real
@@ -592,7 +629,8 @@ def main():
             ncpus = min(int(ncpus), allocated_cpu_count() * 2)
             # ncpus = estimate_safe_ncpus_for_grid(ncpus, gsph.Ni * gsph.Nj * gsph.Nk)
             print('Doing multithreading on', ncpus, 'threads')
-            with Pool(processes=ncpus, maxtasksperchild=1) as pl:
+            with Pool(processes=ncpus, maxtasksperchild=1,
+                      initializer=_init_worker, initargs=(varDict,)) as pl:
                 try:
                     for f in tqdm.tqdm(imap_unordered_with_timeout(pl, makePlot_wrapper, ag), total=len(ag)):
                         f  # No need for f.result(), just iterate to trigger exceptions
