@@ -185,7 +185,7 @@ def makePlot(i, remixFile, nStp, args, varDict):
         filenameN = "{}.{:0>{n}d}.png".format("precip_n", i, n=n_pad)
         outPathN = os.path.join(outDir, filenameN)
         filenameS = "{}.{:0>{n}d}.png".format("precip_s", i, n=n_pad)
-        outPathS = os.path.join(outDir, filenameN)
+        outPathS = os.path.join(outDir, filenameS)
         if not do_overwrite and os.path.exists(outPathN) and os.path.exists(outPathS):
             return
 
@@ -328,6 +328,8 @@ def main():
         print("remixFile = %s" % remixFile)
 
     # Get branch/hash info
+    branch = 'unknown'
+    githash = 'unknown'
     if do_hash:
         branch = kaiH5.GetBranch(remixFile)
         githash = kaiH5.GetHash(remixFile)
@@ -414,8 +416,8 @@ def main():
             print('Doing multithreading on', ncpus, 'threads')
             with concurrent.futures.ProcessPoolExecutor(max_workers=ncpus) as executor:
                 futures = [executor.submit(makePlot, *args_tuple) for args_tuple in ag]
-                for _ in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
-                    pass
+                for future in tqdm.tqdm(concurrent.futures.as_completed(futures), total=len(futures)):
+                    future.result()
 
             print("Done making all the images. Go to mixVid folder")
 

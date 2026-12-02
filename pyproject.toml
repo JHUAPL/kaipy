@@ -38,10 +38,12 @@ dependencies = [
     "matplotlib",
     "pandas",
     "progressbar",
+    "psutil",
     "pyspedas",
     "slack_sdk",
     "spacepy",
     "sunpy",
+    "tqdm",
     "gfz-api-client",
     "supermag-api"
 ]

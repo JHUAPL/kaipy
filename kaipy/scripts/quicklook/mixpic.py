@@ -192,9 +192,10 @@ def makePlot(i, remixFile, nStp, args, varDict):
 
     # If both N and S files exist, skip it
     if do_vid:
-        filenameN = "{}.{:0>{n}d}.png".format("remix_n", i, n=n_pad)
+        prefix = "precip_" if precip else "remix_"
+        filenameN = "{}.{:0>{n}d}.png".format(prefix+"n", i, n=n_pad)
         outPathN = os.path.join(outDir, filenameN)
-        filenameS = "{}.{:0>{n}d}.png".format("remix_s", i, n=n_pad)
+        filenameS = "{}.{:0>{n}d}.png".format(prefix+"s", i, n=n_pad)
         outPathS = os.path.join(outDir, filenameS)
         if not do_overwrite and os.path.exists(outPathN) and os.path.exists(outPathS):
             return

@@ -47,6 +47,7 @@ import kaipy.kaiH5 as kaiH5
 import kaipy.remix.remix as remix
 import kaipy.kaiViz as kv
 from kaipy.kaiTools import MJD2UT
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count
 
 def create_command_line_parser():
     """Create the command-line argument parser.
@@ -139,7 +140,7 @@ def main():
     areaMixGrid = ion.calcFaceAreas(x, y) * ri * ri  # Area grid for integration
 
     # Use a process pool to parallelize the calculation over all time steps
-    with ProcessPoolExecutor() as executor:
+    with ProcessPoolExecutor(max_workers=allocated_cpu_count()) as executor:
         futures = []
         for Id in sorted(sIds):
             # Submit each time step for processing

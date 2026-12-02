@@ -218,9 +218,12 @@ def downloadObsData(t0,t1, output_dir,quiet=True):
             if "DMS" in instrument.name:
                 print(f"HERE HERE: {instrument.code}, Name: {instrument.name}")
 
-    user_fullname = "Kevin Pham"
-    user_email = "phamkh@ucar.edu"
-    user_affiliation = "NCAR/HAO"
+    user_fullname = os.environ.get("MADRIGAL_USER_FULLNAME")
+    user_email = os.environ.get("MADRIGAL_USER_EMAIL")
+    user_affiliation = os.environ.get("MADRIGAL_USER_AFFILIATION")
+    if not (user_fullname and user_email and user_affiliation):
+        raise SystemExit("Error: set MADRIGAL_USER_FULLNAME, MADRIGAL_USER_EMAIL and "
+                         "MADRIGAL_USER_AFFILIATION environment variables to download Madrigal data.")
 
     #start_date = datetime(2014,1,1,0,0,0)
     #end_date = datetime(2024,12,31,0,0,0)

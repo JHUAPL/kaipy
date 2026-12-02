@@ -489,7 +489,7 @@ def plot_lat_height_frame(args):
     ax.set_xlabel('Latitude (deg)')
     ax.set_ylabel('Height/Level')
     ax.set_ylim(ymin, ymax)
-    ax.set_title(f'{label} at {fixed_lon_deg}°E, {t.strftime('%Y-%m-%d %H:%M')}')
+    ax.set_title(f'{label} at {fixed_lon_deg}°E, {t.strftime("%Y-%m-%d %H:%M")}')
     fig.colorbar(mesh, ax=ax, label=label)
     fig.tight_layout()
     fig.savefig(os.path.join(outdir, f'{varname}_lat_height_{fixed_lon_deg}E_{t_idx:05d}.png'), dpi=200)
