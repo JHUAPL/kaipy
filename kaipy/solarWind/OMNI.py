@@ -377,26 +377,15 @@ class OMNI(SolarWind):
         Returns:
             None
         """
-        for i,data in enumerate(dataArray):
-            d = dates[i]
-
-            # Update magnetic field
-            b_gsm = kaipy.transform.GSEtoGSM(data[1], data[2], data[3], d)        
-            data[1] = b_gsm[0]
-            data[2] = b_gsm[1]
-            data[3] = b_gsm[2]
-
-            # Update Velocity
-            v_gsm = kaipy.transform.GSEtoGSM(data[4], data[5], data[6], d)
-            data[4] = v_gsm[0]
-            data[5] = v_gsm[1]
-            data[6] = v_gsm[2]
-
-            # Update Bowshock Location
-            bs_gsm = kaipy.transform.GSEtoGSM(data[13], data[14], data[15], d)
-            data[13] = bs_gsm[0]
-            data[14] = bs_gsm[1]
-            data[15] = bs_gsm[2]
+        # One rotation matrix per timestamp, shared by B, V and bow shock (and cached
+        # for the later GSM->SM conversions, which use the same timestamps).
+        xf = self._xform()
+        for c in ((1, 2, 3), (4, 5, 6), (13, 14, 15)):
+            gx, gy, gz = xf.rotate(dates, 'GSE_GSM',
+                                   dataArray[:, c[0]], dataArray[:, c[1]], dataArray[:, c[2]])
+            dataArray[:, c[0]] = gx
+            dataArray[:, c[1]] = gy
+            dataArray[:, c[2]] = gz
 
     def _readDst(self,startTime,endTime):
         """

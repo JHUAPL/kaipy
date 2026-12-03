@@ -57,43 +57,40 @@ class SolarWind(object):
         self.data = TimeSeries()
         
             
+    def _xform(self):
+        # Lazily created so objects built via __new__ still work.
+        if getattr(self, '_xformCache', None) is None:
+            self._xformCache = kaipy.transform.TransformCache()
+        return self._xformCache
+
     def _getTiltAngle(self, dateTime):
-            """
-            Get the tilt angle for an array of Date & Time values.
+        """
+        Get the dipole tilt angle for an array of Date & Time values.
 
-            Args:
-                dateTime_array (array-like): An array of datetime objects.
+        Args:
+            dateTime (datetime or array-like of datetime): The time(s).
 
-            Returns:
-                numpy.ndarray: An array of tilt angles in radians.
-            """
-            # --- THE FIX IS HERE ---
-            # 1. Get the number of timestamps in the input array.
-            n_times = len(dateTime)
-
-            # 2. Create x, y, z arrays of the same length.
-            #    np.zeros fills an array with 0s, np.ones fills with 1s.
-            x_in = numpy.zeros(n_times)
-            y_in = numpy.zeros(n_times)
-            z_in = numpy.ones(n_times)
-            
-            # 3. Pass these correctly-sized arrays to the transformation function.
-            x_out, y_out, z_out = kaipy.transform.SMtoGSM(x_in, y_in, z_in, dateTime)
-
-            # numpy.arctan2 works on the resulting arrays
-            return numpy.arctan2(x_out, z_out)
+        Returns:
+            numpy.ndarray: An array of tilt angles in radians.
+        """
+        # Tilt = angle of the SM z-axis in GSM: SM->GSM applied to (0,0,1).
+        n_times = 1 if isinstance(dateTime, datetime.datetime) else len(dateTime)
+        x_out, y_out, z_out = self._xform().rotate(dateTime, 'GSM_SM',
+                                                   numpy.zeros(n_times), numpy.zeros(n_times),
+                                                   numpy.ones(n_times), inverse=True)
+        return numpy.arctan2(x_out, z_out)
 
     def _gsm2sm(self, dateTime, x,y,z):
         """
-        Convert from GSM to SM coordinates for the current Date & Time.
+        Convert from GSM to SM coordinates for the given Date & Time(s).
 
         Args:
-            dateTime (datetime): The date and time for which the coordinates are converted.
+            dateTime (datetime or array-like of datetime): One time, or one per element of x,y,z.
 
         Returns:
-            tuple: The converted coordinates (x, y, z) in SM coordinates.
-        """        
-        return kaipy.transform.GSMtoSM(x,y,z, dateTime)
+            tuple: The converted coordinates (x, y, z) in SM coordinates, as 1-D arrays.
+        """
+        return self._xform().rotate(dateTime, 'GSM_SM', x, y, z)
 
 
     def bxFit(self):
@@ -112,18 +109,12 @@ class SolarWind(object):
             - The fit is performed using the OLS method from umpy.linalg.lstsq
         """
         # Before doing anything, convert to SM coordinates.
-        bx_sm = []
-        by_sm = []
-        bz_sm = []
-
-        for i,time in enumerate(self.data.getData('time_min')):
-            b_sm = self._gsm2sm(self.data.getData('meta')['Start date']+datetime.timedelta(minutes=time),
-                                self.data.getData('bx')[i],
-                                self.data.getData('by')[i],
-                                self.data.getData('bz')[i])
-            bx_sm.append(b_sm[0])
-            by_sm.append(b_sm[1])
-            bz_sm.append(b_sm[2])
+        start = self.data.getData('meta')['Start date']
+        dates = [start + datetime.timedelta(minutes=float(t)) for t in self.data.getData('time_min')]
+        bx_sm, by_sm, bz_sm = self._gsm2sm(dates,
+                                           self.data.getData('bx'),
+                                           self.data.getData('by'),
+                                           self.data.getData('bz'))
 
         bx_sm = numpy.squeeze(numpy.array(bx_sm))
         by_sm = numpy.squeeze(numpy.array(by_sm))

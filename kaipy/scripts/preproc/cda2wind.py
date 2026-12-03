@@ -31,6 +31,7 @@ from cdasws import CdasWs
 
 # Kaipy modules
 import kaipy.solarWind
+import kaipy.transform
 from  kaipy.solarWind import swBCplots
 from  kaipy.solarWind.OMNI import OMNI
 from  kaipy.solarWind.WIND import WIND
@@ -170,6 +171,7 @@ def create_command_line_parser():
     parser.add_argument('-f107', type=float,default=None,help="Set f10.7 value to use in bcwind file. Only used if no data available. (default: %(default)s)")
     parser.add_argument('-kp',   type=float,default=None,help="Set Kp value to use in bcwind file. Only used if no data available. (default: %(default)s)")
     parser.add_argument('-safe', action='store_true',default=False,help="Run in SAFE mode. Does not create the h5 file if certain conditions are not met (default: %(default)s)")
+    parser.add_argument('-np', type=int, default=2, help="Max worker processes for coordinate transforms (default: %(default)s)")
 
     return parser
 
@@ -197,6 +199,7 @@ def main():
     f107Def = args.f107
     kpDef = args.kp
     inSafeMode = args.safe
+    kaipy.transform.NPROC = args.np
     deltaT = "minutes"
 
     #if (obs == 'OMNIW' and args.fn is None): raise Exception('Error: OMNIW requires -fn to specify a WIND file')
