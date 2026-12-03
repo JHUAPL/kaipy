@@ -1,8 +1,8 @@
 """Offline tests for the kaipy.solarWind library (OMNI, OMNIW file parsing,
-SolarWind derived quantities, TimeSeries, THMMS static helpers).
+SolarWind derived quantities, TimeSeries, ARTMMS static helpers).
 
 No network access is needed: OMNI is constructed from a dict that mimics the
-CdasWs file handle, and OMNIW/THMMS are exercised only through their static
+CdasWs file handle, and OMNIW/ARTMMS are exercised only through their static
 file-parsing and array helpers.
 """
 import datetime
@@ -13,7 +13,7 @@ import pytest
 
 import kaipy.transform
 from kaipy.solarWind.OMNI import OMNI, OMNIW
-from kaipy.solarWind.THMMS import THMMS
+from kaipy.solarWind.ARTMMS import ARTMMS
 from kaipy.solarWind.SolarWind import SolarWind
 from kaipy.solarWind.TimeSeries import TimeSeries
 
@@ -459,11 +459,11 @@ def test_read_wind_lst_file(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# THMMS static helpers
+# ARTMMS static helpers
 # ---------------------------------------------------------------------------
 
 def P(name):
-    return getattr(THMMS, '_THMMS__' + name)
+    return getattr(ARTMMS, '_ARTMMS__' + name)
 
 
 def _b(lst):

@@ -36,7 +36,7 @@ from  kaipy.solarWind.OMNI import OMNI
 from  kaipy.solarWind.WIND import WIND
 from  kaipy.solarWind.SWPC import DSCOVRNC
 from kaipy.solarWind.ARTEMIS import ARTEMIS
-from kaipy.solarWind.THMMS import THMMS
+from kaipy.solarWind.ARTMMS import ARTMMS
 from gfz_client import GFZClient
 
 
@@ -305,11 +305,11 @@ def main():
 
         deltaT = "seconds"
 
-    elif (obs == 'THMMS'):
-        fileType = 'THMMS'
+    elif (obs == 'ARTMMS'):
+        fileType = 'ARTMMS'
 
-        print('Retrieving THMMS (ARTEMIS+MMS) solar wind data from CDAWeb')
-        sw = THMMS(t0, t1)
+        print('Retrieving ARTMMS (ARTEMIS+MMS) solar wind data from CDAWeb')
+        sw = ARTMMS(t0, t1)
         filename = fileType
 
         deltaT = "seconds"
@@ -348,7 +348,7 @@ def main():
         if deltaT == "seconds":
             time_dat = time_dat * 60.0
 
-        # Interpolate to integer (This now gives 1-sec steps for THMMS, 1-min steps for OMNI)
+        # Interpolate to integer (This now gives 1-sec steps for ARTMMS, 1-min steps for OMNI)
         time_arr = range(int(time_dat.min()), int(time_dat.max()))
         
         kpmin, f107min = getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode)
@@ -393,7 +393,7 @@ def main():
         # Extract spacecraft source info for ARTEMIS dual-spacecraft mode
         spacecraft_source = None
         spacecraft_names = None
-        if obs in ('ARTEMIS', 'THMMS'):
+        if obs in ('ARTEMIS', 'ARTMMS'):
             try:
                 meta = sw.data.getData('meta')
                 spacecraft_names = meta.get('spacecraft_names')
@@ -447,7 +447,7 @@ def main():
             except Exception as e:
                 print(f"Note: Could not extract spacecraft source info: {e}")
 
-            # THMMS always provides names via metadata; plain ARTEMIS doesn't, so default it here.
+            # ARTMMS always provides names via metadata; plain ARTEMIS doesn't, so default it here.
             if spacecraft_names is None and obs == 'ARTEMIS':
                 spacecraft_names = {1: 'ARTEMIS P1', 2: 'ARTEMIS P2'}
 

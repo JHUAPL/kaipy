@@ -13,7 +13,7 @@ MU0 = 4.0e-7 * numpy.pi
 MP = 1.67e-27
 
 
-class THMMS(ARTEMIS):
+class ARTMMS(ARTEMIS):
     """
     Merges THEMIS/ARTEMIS (dual-spacecraft P1+P2) with MMS and OMNI solar wind data.
 
@@ -125,7 +125,7 @@ class THMMS(ARTEMIS):
                  mms_ion_raw_valid_gap_sec=15.0,
                  # ARTEMIS tier: tolerance for regridding its (irregular) native timeline
                  art_regrid_gap_sec=30.0,
-                 # Which value THMMS's own outer tier-priority merge uses for 'Temperature':
+                 # Which value ARTMMS's own outer tier-priority merge uses for 'Temperature':
                  # 'omni': raw OMNI T for the entire run (bypasses tiering with ARTEMIS/MMS
                  # entirely -- see __merge). 'instrument': MMS(DES electron) > ARTEMIS(calibrated
                  # instrument) > OMNI(floor), tiered like B/V/n. 'artemis': ARTEMIS(calibrated
@@ -216,7 +216,7 @@ class THMMS(ARTEMIS):
                  # substitution itself is contributing to variability/noise seen downstream.
                  mms_velocity_tracks_density=True):
         """
-        Initialize THMMS.
+        Initialize ARTMMS.
 
         Args:
             t0 (datetime): Start time.
@@ -254,7 +254,7 @@ class THMMS(ARTEMIS):
                 mms_enable_pass_fraction_gate. Default 1800.0 (30 min).
             mms_min_pass_fraction (float): Minimum raw pass fraction required within that
                 window. Default 0.6.
-            temperature_source (str): Which value THMMS's own outer merge uses for the final
+            temperature_source (str): Which value ARTMMS's own outer merge uses for the final
                 'Temperature' column -- 'omni', 'instrument' (default), or 'artemis'. 'omni'
                 uses raw OMNI T for the whole run with no tiering. 'instrument' tiers
                 MMS(DES electron) > ARTEMIS(calibrated instrument) > OMNI(floor). 'artemis' is
@@ -384,8 +384,8 @@ class THMMS(ARTEMIS):
             raise ValueError(
                 f"temperature_source must be 'omni', 'instrument', or 'artemis', got {temperature_source!r}"
             )
-        # THMMS's own outer tier-priority merge (see __merge) reads the original value, kept
-        # here; ARTEMIS.__readData (inherited -- THMMS never calls ARTEMIS.__init__, so it reads
+        # ARTMMS's own outer tier-priority merge (see __merge) reads the original value, kept
+        # here; ARTEMIS.__readData (inherited -- ARTMMS never calls ARTEMIS.__init__, so it reads
         # self.temperature_source directly) only understands 'omni'/'instrument', so translate
         # 'artemis' to 'instrument' before it's set -- 'artemis' still wants ARTEMIS's own
         # column to be the calibrated instrument value, it only additionally excludes MMS from
@@ -410,7 +410,7 @@ class THMMS(ARTEMIS):
                 f"got {art_propagation_velocity_mode!r}"
             )
         # Names match ARTEMIS's own attributes (no 'art_' prefix) since _ARTEMIS__readData reads
-        # self.propagation_velocity_mode/self.propagation_smooth_window_sec directly -- THMMS
+        # self.propagation_velocity_mode/self.propagation_smooth_window_sec directly -- ARTMMS
         # never calls ARTEMIS.__init__, so these have to be set here too, same as
         # temperature_source/temperature_fit_method above.
         self.propagation_velocity_mode = art_propagation_velocity_mode
@@ -647,8 +647,8 @@ class THMMS(ARTEMIS):
     # ------------------------------------------------------------------
 
     def __read(self, t0, t1):
-        """Full THMMS pipeline: canonical grid + ARTEMIS/MMS/OMNI tiered merge."""
-        print("\n=== THMMS: LOADING ARTEMIS BASELINE ===")
+        """Full ARTMMS pipeline: canonical grid + ARTEMIS/MMS/OMNI tiered merge."""
+        print("\n=== ARTMMS: LOADING ARTEMIS BASELINE ===")
         (startDate, art_dates_native, art_data_native, art_names, meta_artemis) = \
             self._ARTEMIS__readData(t0, t1)
 
@@ -679,18 +679,18 @@ class THMMS(ARTEMIS):
                   f"(median: {numpy.nanmedian(art_grid['Temperature']):.1f} eV). Converting to Kelvin...")
             art_grid['Temperature'] = art_grid['Temperature'] * 11604.55
 
-        print("\n=== THMMS: FETCHING MMS DATA ===")
+        print("\n=== ARTMMS: FETCHING MMS DATA ===")
         mms = self.__fetch_mms(t0, t1)
 
-        print("\n=== THMMS: FETCHING OMNI DATA ===")
+        print("\n=== ARTMMS: FETCHING OMNI DATA ===")
         omni = self.__fetch_omni(t0, t1, art_times_sec)
 
-        print("\n=== THMMS: MERGING MMS + ARTEMIS + OMNI ===")
+        print("\n=== ARTMMS: MERGING MMS + ARTEMIS + OMNI ===")
         final_mat, final_meta, mms_bridge_used = self.__merge(
             t0, art_times_sec, art_dates, art_grid, art_names, art_source, mms, omni, meta_artemis
         )
 
-        print("\n=== THMMS: FINAL MERGE VALIDATION ===")
+        print("\n=== ARTMMS: FINAL MERGE VALIDATION ===")
         final_data = final_mat.tolist()
         (dataArray, hasBeenInterpolated) = self._removeBadData(final_data, art_names)
         print(f"  Final data: {len(dataArray)} rows")
