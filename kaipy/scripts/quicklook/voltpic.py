@@ -366,6 +366,8 @@ def main():
         print("dkFile = %s" % dkFile)
 
     # Get branch/hash info
+    branch = 'unknown'
+    githash = 'unknown'
     if do_hash:
         branch = kaiH5.GetBranch(voltFile)
         githash = kaiH5.GetHash(voltFile)

@@ -63,3 +63,5 @@ kaipy.egg-info/*
 
 # Testing notebooks directory
 notebooks/
+*.kate-swp
+.ipynb_checkpoints/

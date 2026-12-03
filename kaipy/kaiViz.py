@@ -274,10 +274,10 @@ def savePic(fOut, dpiQ=300, doTrim=True, bLenX=20, bLenY=None, doClose=False, do
             plt.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
         else:
             saveFigure.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
-            #'tight' bbox output size depends on content, so dimensions can come
-            #out odd. Video encoders (libx264/yuv420p) require even width/height,
-            #so enforce even sizing here (trimFig isn't called in this path).
-            forceEvenSize(fOut)
+        #'tight' bbox output size depends on content, so dimensions can come
+        #out odd. Video encoders (libx264/yuv420p) require even width/height,
+        #so enforce even sizing here (trimFig isn't called in this path).
+        forceEvenSize(fOut)
 
     if doClose:
         if saveFigure is None:
