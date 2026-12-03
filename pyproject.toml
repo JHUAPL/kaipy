@@ -45,7 +45,12 @@ dependencies = [
     "sunpy",
     "tqdm",
     "gfz-api-client",
-    "supermag-api"
+    "supermag-api",
+    "bezpy",
+    "geopandas",
+    "netCDF4",
+    "shapely",
+    "xarray"
 ]
 
 [project.optional-dependencies]
