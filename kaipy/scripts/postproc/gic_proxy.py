@@ -17,8 +17,6 @@ import geopandas as gpd
 import matplotlib.pyplot as plt
 from matplotlib import animation
 import matplotlib as mpl
-from IPython.display import HTML
-mpl.rc('animation', html='html5')
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
 import shapely
@@ -438,8 +436,8 @@ def get_transmission_lines(bezpyDataPath, transmission_file = "transmission_line
         df = gpd.read_file(os.path.join(bezpyDataPath,"Electric_Power_Transmission_Lines.shp"))
         # Change all MultiLineString into LineString objects by grabbing the first line
         # Will miss a few coordinates, but should be OK as an approximation
-        df.loc[df["geometry"].apply(lambda x: x.geometryType()) == "MultiLineString","geometry"] = \
-            df.loc[df["geometry"].apply(lambda x: x.geometryType()) == "MultiLineString","geometry"].apply(lambda x: x[0])
+        df.loc[df["geometry"].apply(lambda x: x.geom_type) == "MultiLineString","geometry"] = \
+            df.loc[df["geometry"].apply(lambda x: x.geom_type) == "MultiLineString","geometry"].apply(lambda x: x.geoms[0])
 
         # Get rid of erroneous 1MV and low power line voltages
         df = df[(df["VOLTAGE"] < 1000) & (df["VOLTAGE"] >= 200)]
@@ -452,7 +450,7 @@ def get_transmission_lines(bezpyDataPath, transmission_file = "transmission_line
         df.obj.apply(lambda x: x.set_delaunay_weights(site_xys, use_gnomic=False))
         print(f"Done filling interpolation weights: {time.time() - t1} s".format())
         # Create the pickle object so we can load faster next time
-        df.to_pickle(transmission_file)
+        df.to_pickle(os.path.join(bezpyDataPath,transmission_file))
         return df
     
 def calc_voltages(df_lines, ds_E):
@@ -672,9 +670,9 @@ def create_command_line_parser():
     parser.add_argument('-bp',type=str,metavar="directory",default=bezpypath,help="Path to bezpy impedance data (default: %(default)s)")
     parser.add_argument('-pn',type=str,metavar="plotname",default=plotname,help="Output filename (default: %(default)s)")
     parser.add_argument('-title',type=str,metavar="title",default=title,help="Plot title (default: %(default)s)")
-    parser.add_argument('-bnorm',type=list,metavar="bnorm",default=bnorm,help="Plot bounds for B (default: %(default)s)")
-    parser.add_argument('-enorm',type=list,metavar="bnorm",default=enorm,help="Plot bounds for E (default: %(default)s)")
-    parser.add_argument('-inorm',type=list,metavar="bnorm",default=inorm,help="Plot bounds for I (default: %(default)s)")
+    parser.add_argument('-bnorm',type=float,nargs=2,metavar=("bmin","bmax"),default=bnorm,help="Plot bounds for B (default: %(default)s)")
+    parser.add_argument('-enorm',type=float,nargs=2,metavar=("emin","emax"),default=enorm,help="Plot bounds for E (default: %(default)s)")
+    parser.add_argument('-inorm',type=float,nargs=2,metavar=("imin","imax"),default=inorm,help="Plot bounds for I (default: %(default)s)")
 
     return parser
 
@@ -711,6 +709,12 @@ def main():
 
     projection = ccrs.Mercator() #Plot projection style
 
+    # nE < 0 means through the last step; clamp to the number of available steps
+    nT = len(mage_ds["time"])
+    if (nE < 0) or (nE > nT):
+        nE = nT
+    os.makedirs(os.path.join(fdir, odir), exist_ok=True)
+
     for t in range(nS, nE):
         fig, (ax_Bfield, ax_Efield, ax_gic) = plt.subplots(figsize=(8, 12), nrows=3, constrained_layout=True, subplot_kw=dict(projection=projection))
 
@@ -746,7 +750,7 @@ def main():
         fig.set_constrained_layout(False)
 
         plt.savefig(os.path.join(fdir, odir, plotname+f".{t:04d}.png"), dpi = 300)
-        plt.clf()
+        plt.close(fig)
 
 
 if __name__ == "__main__":

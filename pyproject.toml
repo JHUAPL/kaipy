@@ -39,7 +39,12 @@ dependencies = [
     "sphinxcontrib-autoprogram",
     "sunpy",
     "gfz-api-client",
-    "supermag-api"
+    "supermag-api",
+    "bezpy",
+    "geopandas",
+    "netCDF4",
+    "shapely",
+    "xarray"
 ]
 
 [tool.pytest.ini_options]
