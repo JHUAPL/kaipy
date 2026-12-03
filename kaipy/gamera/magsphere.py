@@ -190,7 +190,7 @@ class GamsphPipe(GameraPipe):
 			vID (int): The ID of the variable to slice.
 			sID (int, optional): The ID of the slice to retrieve. Defaults to None.
 			vScl (float, optional): The scaling factor for the variable. Defaults to None.
-			doEq (bool, optional): Whether to slice the upper and lower half planes equally. Defaults to True.
+			doEq (bool, optional): Whether to return an equatorial (True) or meridional (False) slice. Defaults to True.
 			doVerb (bool, optional): Whether to print verbose output. Defaults to True.
 			numGhost (int, optional): The number of ghost cells. Defaults to 0.
 
@@ -251,7 +251,7 @@ class GamsphPipe(GameraPipe):
 		Calculate the equivalent magnetic field magnitude.
 
 		Args:
-			s0 (float): The scaling factor for the magnetic field components. Default is 0.
+			s0 (float): The time slice of the desired magnetic field magnitude. Default is 0.
 
 		Returns:
 			float: The equivalent magnetic field magnitude.
