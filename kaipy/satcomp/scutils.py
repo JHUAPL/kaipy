@@ -1,6 +1,7 @@
 
 # Standard modules
 import datetime
+import glob
 import os
 import subprocess
 from xml.dom import minidom
@@ -422,6 +423,10 @@ def getSatData(scDic:dict, t0:str, t1:str, deltaT:float):
     elif 'Epoch' in data.keys():
         mytime = data['Epoch']
         epochStr = 'Epoch'
+    elif 'epoch' in data.keys():
+        # Some datasets (e.g. JAXA/ERG-Arase) use a lowercase epoch variable name.
+        mytime = data['epoch']
+        epochStr = 'epoch'
     elif ([key for key in data.keys() if key.endswith('_state_epoch')]):
         epochStr = [key for key in data.keys() if key.endswith('_state_epoch')][0]
         #mytime = data[[key for key in data.keys()
@@ -813,14 +818,40 @@ def extractGAMERA(data, scDic, scId, mjd0, sec0, fdir, ftag, cmd, numSegments, k
         sctrack = subprocess.run([cmd, xmlFileName], cwd=fdir, capture_output=True, text=True)
         with open(os.path.join(fdir, "sctrack.out"), "w") as f:
             f.write(sctrack.stdout)
+            f.write(sctrack.stderr)
+        if sctrack.returncode != 0:
+            raise RuntimeError(
+                f"sctrack.x failed for {scId} (exit code {sctrack.returncode}). "
+                f"See {os.path.join(fdir, 'sctrack.out')} for details.\n{sctrack.stderr}"
+            )
+        print(f"{scId}: extraction complete")
 
         h5name = os.path.join(fdir, scId + '.sc.h5')
     else:
         process = []
         for seg in range(1, numSegments+1):
             process.append(subprocess.Popen([cmd, xmlFileName, str(seg)], cwd=fdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
-        for proc in process:
-            proc.communicate()
+
+        failures = []
+        for seg, proc in enumerate(process, start=1):
+            stdout, stderr = proc.communicate()
+            with open(os.path.join(fdir, f"{scId}.sctrack.{seg:04d}.out"), "w") as f:
+                f.write(stdout)
+                f.write(stderr)
+            if proc.returncode != 0:
+                failures.append((seg, proc.returncode, stderr))
+                print(f"{scId}: segment {seg}/{numSegments} FAILED (exit code {proc.returncode})")
+            else:
+                print(f"{scId}: segment {seg}/{numSegments} done")
+
+        if failures:
+            details = "\n".join(
+                f"  segment {seg} (exit code {rc}):\n{err}" for seg, rc, err in failures
+            )
+            raise RuntimeError(
+                f"sctrack.x failed for {len(failures)}/{numSegments} segment(s) of {scId}:\n{details}"
+            )
+
         h5name = mergeFiles(scId, fdir, numSegments)
 
     addGAMERA(data, scDic, h5name)
@@ -831,7 +862,8 @@ def extractGAMERA(data, scDic, scId, mjd0, sec0, fdir, ftag, cmd, numSegments, k
         subprocess.run(['rm', scTrackName])
         if numSegments > 1:
             h5parts = os.path.join(fdir, scId+'.*.sc.h5')
-            subprocess.run(['rm', h5parts])
+            for f in glob.glob(h5parts):
+                os.remove(f)
 
     return toRe
 
@@ -937,17 +969,22 @@ def genSatCompPbsScript(scId, fdir, cmd, account='P28100045'):
 #PBS -N %s
 #PBS -j oe
 #PBS -q main
-#PBS -l walltime=1:00:00
+#PBS -l walltime=01:00:00
+#PBS -l job_priority=premium
 #PBS -l select=1:ncpus=1
 """
-    moduleString = """module purge
-module load ncarenv/23.06
-module load craype/2.7.20
-module load intel/2023.0.0
-module load ncarcompilers/1.0.0  # Must come after intel/2023.0.0
-module load hdf5/1.12.2
+    moduleString = """module --force purge
+module load ncarenv/23.09
+module load craype/2.7.31
+module load conda/latest
 module load cmake/3.26.3
-module load geos/3.9.1  # Must come after intel/2023.0.0
+module load intel-classic/2023.2.1
+module load ncarcompilers/1.0.0
+module load cray-mpich/8.1.27
+module load mkl/2023.2.0
+module load netcdf-mpi/4.9.2
+module load hdf5-mpi/1.12.2
+module load esmf/8.6.0
 module list
 """
     commandString = """cd %s

@@ -6,6 +6,7 @@ from operator import sub
 
 # Third-party modules
 import h5py
+import shutil
 import numpy as np
 from PIL import Image
 import matplotlib as mpl
@@ -15,7 +16,6 @@ from matplotlib.colors import Normalize
 from matplotlib.colors import SymLogNorm
 from matplotlib.patches import Wedge
 from matplotlib import ticker
-import shutil
 
 # Kaipy modules
 from kaipy.kdefs import *
@@ -86,7 +86,6 @@ from kaipy.kdefs import *
 
 #---------------------------------
 #Matplotlib helpers
-
 
 def SetAx(xyBds=[-1, 1, -1, 1], ax=None, Adj='box'):
     """Set axis plot bounds and aspect ratio.
@@ -251,37 +250,34 @@ def reWrap(V):
     Vp[:, -1] = V[:, 0]
     return Vp
 
-#Image files
-#Wrapper to save (and trim) figure
+import os
+from PIL import Image, ImageChops
+
+# Image files
+# Wrapper to save (and trim) figure
 def savePic(fOut, dpiQ=300, doTrim=True, bLenX=20, bLenY=None, doClose=False, doEps=False, saveFigure=None):
     """
-    Save a matplotlib figure to a file.
-
-    Parameters:
-        fOut (str): The output file path.
-        dpiQ (int): The resolution of the saved figure in dots per inch (default: 300).
-        doTrim (bool): Whether to trim the saved figure (default: True).
-        bLenX (int): The length of the x-axis trim boundary (default: 20).
-        bLenY (int): The length of the y-axis trim boundary (default: None).
-        doClose (bool): Whether to close all figures after saving (default: False).
-        doEps (bool): Whether to save the figure in EPS format (default: False).
-        saveFigure (matplotlib figure): A predefined figure to plot into (default: None).
-
-    Returns:
-        Image File saved to disk.
+    Optimized savePic that uses Matplotlib's native tight-bbox engine to 
+    eliminate ImageMagick file-locking race conditions.
     """
+    # Use 'tight' bounding box if trimming is requested to eliminate trimFig
+    bbox = 'tight' if doTrim else None
+    pad = 0.1 if doTrim else 0.0
+
     if doEps:
         if saveFigure is None:
-            plt.savefig(fOut, dpi=dpiQ, format='eps')
+            plt.savefig(fOut, dpi=dpiQ, format='eps', bbox_inches=bbox, pad_inches=pad)
         else:
-            saveFigure.savefig(fOut, dpi=dpiQ, format='eps')
+            saveFigure.savefig(fOut, dpi=dpiQ, format='eps', bbox_inches=bbox, pad_inches=pad)
     else:
         if saveFigure is None:
-            plt.savefig(fOut, dpi=dpiQ)
+            plt.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
         else:
-            saveFigure.savefig(fOut, dpi=dpiQ)
-        if doTrim:
-            trimFig(fOut, bLenX, bLenY)
+            saveFigure.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
+        #'tight' bbox output size depends on content, so dimensions can come
+        #out odd. Video encoders (libx264/yuv420p) require even width/height,
+        #so enforce even sizing here (trimFig isn't called in this path).
+        forceEvenSize(fOut)
 
     if doClose:
         if saveFigure is None:
@@ -289,16 +285,37 @@ def savePic(fOut, dpiQ=300, doTrim=True, bLenX=20, bLenY=None, doClose=False, do
         else:
             plt.close(saveFigure)
 
-#Checks to see if image magick is in the current path
-def isMagick():
-    path = shutil.which('magick')
-    if (path is None):
-        return False
-    else:
-        return True
 
-#Use imagemagick to trim whitespace off figure
-#doEven: Guarantee even number of pixels in X/Y
+def forceEvenSize(fName):
+    """
+    Ensure a raster image has even pixel dimensions (required by video encoders
+    such as libx264 with yuv420p). Crops one pixel from the right and/or bottom
+    when the width and/or height is odd.
+
+    Parameters:
+        fName (str): The file name of the image.
+
+    Returns:
+        None. Image file is re-saved in place if it needed resizing.
+    """
+    try:
+        with Image.open(fName) as img:
+            Nx, Ny = img.size
+            if (Nx % 2) == 0 and (Ny % 2) == 0:
+                return
+            Nxe = Nx - (Nx % 2)
+            Nye = Ny - (Ny % 2)
+            if Nxe < 1 or Nye < 1:
+                return
+            imgOut = img.crop((0, 0, Nxe, Nye))
+            imgOut.save(fName)
+    except Exception:
+        #Not a raster image (or unreadable) - nothing to do
+        pass
+
+
+# PIL-only whitespace trimming
+# doEven: Guarantee even number of pixels in X/Y
 def trimFig(fName, bLenX=20, bLenY=None, doEven=True):
     """
     Trims the figure image file by removing the borders and resizing it to have even dimensions.
@@ -313,26 +330,45 @@ def trimFig(fName, bLenX=20, bLenY=None, doEven=True):
         Image file saved to disk.
     """
 
-
     if bLenY is None:
         bLenY = bLenX
 
-    if (not isMagick()):
-        return
-    ComS = 'magick ' + fName + ' -trim -border %dx%d -bordercolor "#FFFFFF" '%(bLenX,bLenY) + ' ' + fName
-    os.system(ComS)
+    with Image.open(fName) as img:
+        # Flatten transparency onto white so transparent margins behave like white margins
+        if img.mode in ('RGBA', 'LA') or ('transparency' in img.info):
+            base = Image.new('RGBA', img.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(base, img.convert('RGBA')).convert('RGB')
+        else:
+            img = img.convert('RGB')
+
+        # Find bounding box of non-white content
+        bg = Image.new('RGB', img.size, (255, 255, 255))
+        diff = ImageChops.difference(img, bg)
+        bbox = diff.getbbox()
+
+        # If image is entirely white, keep full image
+        if bbox is not None:
+            img = img.crop(bbox)
+
+        # Add white border
+        Nx, Ny = img.size
+        imgOut = Image.new('RGB', (Nx + 2*bLenX, Ny + 2*bLenY), (255, 255, 255))
+        imgOut.paste(img, (bLenX, bLenY))
+
+        # Enforce even sizing by shaving from right/bottom
+        if doEven:
+            Nx, Ny = imgOut.size
+
+            if (Nx % 2) != 0:
+                imgOut = imgOut.crop((0, 0, Nx - 1, Ny))
+                Nx, Ny = imgOut.size
+
+            if (Ny % 2) != 0:
+                imgOut = imgOut.crop((0, 0, Nx, Ny - 1))
+
+        imgOut.save(fName)
 
     if doEven:
-        Nx, Ny = picSz(fName)
-
-        while (Nx % 2) != 0:
-            ShaveX(fName)
-            Nx, Ny = picSz(fName)
-
-        while (Ny % 2) != 0:
-            ShaveY(fName)
-            Nx, Ny = picSz(fName)
-
         Nx, Ny = picSz(fName)
         if (Nx % 2) != 0 or (Ny % 2) != 0:
             print("Parity failure on pic sizing")
@@ -349,11 +385,10 @@ def picSz(fName):
     Returns:
         tuple: A tuple containing the width and height of the image.
     """
-
-    
     with Image.open(fName) as img:
         Nx, Ny = img.size
     return Nx, Ny
+
 
 def ShaveX(fName):
     """
@@ -365,23 +400,28 @@ def ShaveX(fName):
     Returns:
         fName file is cropped by one pixel on the right side.
     """
+    with Image.open(fName) as img:
+        Nx, Ny = img.size
+        if Nx > 1:
+            img = img.crop((0, 0, Nx - 1, Ny))
+            img.save(fName)
 
-    ComS = 'magick %s -crop -1+0 +repage %s'%(fName,fName)
-    os.system(ComS)
 
 def ShaveY(fName):
     """
-    Shave one pixel from the top of the image.
+    Shave one pixel from the bottom of the image.
 
     Parameters:
         fName (str): The file name of the image.
 
     Returns:
-        fName file is cropped by one pixel on the top.
+        fName file is cropped by one pixel on the bottom.
     """
-
-    ComS = 'magick %s -crop +0-1 +repage %s'%(fName,fName)
-    os.system(ComS)
+    with Image.open(fName) as img:
+        Nx, Ny = img.size
+        if Ny > 1:
+            img = img.crop((0, 0, Nx, Ny - 1))
+            img.save(fName)
 
 #---------------------------------
 #Create colorbar with specified midpoint (grabbed from stack overflow)
@@ -617,6 +657,10 @@ def compPlot(plotname, scId, data):
     if 'Velocity' in keys:
         numPlots += 3
         variables_to_plot.append('Velocity')
+
+    if 0 == numPlots:
+        print(f"{scId}: no comparable observed variables in data, skipping compPlot")
+        return
 
     figsize = (10, 10)
     fig = plt.figure(figsize=figsize)

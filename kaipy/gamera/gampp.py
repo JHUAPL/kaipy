@@ -24,6 +24,31 @@ import kaipy.kaiH5 as kh5
 #doFast=True skips various data scraping
 idStr = "_0000_0000_0000.gam.h5"
 
+
+def CheckGamDataExists(fdir, ftag) -> tuple[str, str]:
+
+	fOld    = "%s/%s.h5"%(fdir,ftag)
+	fNew    = "%s/%s.gam.h5"%(fdir,ftag)
+
+	if ( len(glob.glob(fOld)) == 1):
+		#Found old-style serial
+		result = "Serial"
+		f0 = fOld
+	elif ( len(glob.glob(fNew)) == 1):
+		#Found new-style serial
+		result = "Serial"
+		f0 = fNew
+	else:
+		sStr = "%s/%s_*%s"%(fdir,ftag,idStr)
+		fIns = glob.glob(sStr)
+		if (len(fIns) == 0):
+			result = None
+			f0 = None
+		else:
+			result = "MPI"
+			f0 = fIns[0]
+	return result, f0
+
 class GameraPipe(object):
 	"""
 	GameraPipe class represents a pipe object for Gamera.
@@ -129,7 +154,7 @@ class GameraPipe(object):
 				print("Found serial database")
 			f0 = fNew
 		else:
-			print("%s not found, looking for MPI database"%(fOld))
+			if doVerbose: print("%s not found, looking for MPI database"%(fOld))
 			self.isMPI = True
 			sStr = "%s/%s_*%s"%(self.fdir,self.ftag,idStr)
 
@@ -208,14 +233,14 @@ class GameraPipe(object):
 			print("\tRoot: %s"%(self.v0IDs))
 			print("\tStep: %s"%(self.vIDs))
 
-		self.SetUnits(f0)
+		self.SetUnits(f0, doVerbose=doVerbose)
 		if (doVerbose):
 			print("Units Type = %s"%(self.UnitsID))
 			#print("Pulling grid ...")
 		self.GetGrid(doVerbose)
 		self.f0 = f0
 
-	def SetUnits(self, f0):
+	def SetUnits(self, f0, doVerbose=True):
 		"""
 		Sets the units for the given file.
 
@@ -229,9 +254,9 @@ class GameraPipe(object):
 		uID = kh5.PullAtt(f0, "UnitsID",a0="CODE") #Setting default
 		#with h5py.File(f0, 'r') as hf:
 		#	uID = hf.attrs.get("UnitsID", "CODE")
-		print(f'GameraPipe: {uID}')
+		if doVerbose: print(f'GameraPipe: {uID}')
 		if not isinstance(uID, str):
-			print('setting UnitsID')
+			if doVerbose: print('setting UnitsID')
 			self.UnitsID = uID.decode('utf-8')
 		else:
 			self.UnitsID = uID

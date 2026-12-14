@@ -28,7 +28,7 @@ rmStr = "mixtest"
 #Assuming LFM/EGG type grid
 class GamsphPipe(GameraPipe):
 	#Initialize object, rely on base class, take optional unit identifier
-	def __init__(self, fdir, ftag, doFast=False, uID="Earth"):
+	def __init__(self, fdir, ftag, doFast=False, doVerbose=True, uID="Earth"):
 		"""
 		Initialize the magnetosphere object.
 
@@ -38,7 +38,7 @@ class GamsphPipe(GameraPipe):
 			doFast (bool, optional): Whether to enable fast mode. Defaults to False.
 			uID (str, optional): The ID of the magnetosphere. Defaults to "Earth".
 		"""
-		print("Initializing %s magnetosphere"%(uID))
+		if doVerbose: print("Initializing %s magnetosphere"%(uID))
 		#TODO: Add different unit/planet options here
 		self.MagM = -EarthM0g*1.0e+5
 		self.bScl = 4.58    #->nT
@@ -60,7 +60,7 @@ class GamsphPipe(GameraPipe):
 		self.xxi = [] ; self.yyi = []
 		self.xxc = [] ; self.yyc = []
 
-		GameraPipe.__init__(self,fdir,ftag,doFast=doFast)
+		GameraPipe.__init__(self,fdir,ftag,doFast=doFast, doVerbose=doVerbose)
 
 		self.Rin = self.xxi[0,0]
 		
@@ -117,7 +117,7 @@ class GamsphPipe(GameraPipe):
 		self.BzD = -r * r * self.MagM * rm5
 
 		#Fix to use MJD2UT
-		if (self.hasMJD):
+		if (doVerbose and self.hasMJD):
 			print("Found MJD data")
 			print("\tTime (Min/Max) = %f/%f" % (self.MJDs.min(), self.MJDs.max()))
 
@@ -128,7 +128,7 @@ class GamsphPipe(GameraPipe):
 		Nrm = len(rmOuts)
 
 		if (Nrm > 0):
-			print("Found %d ReMIX outputs" % (Nrm))
+			if doVerbose: print("Found %d ReMIX outputs" % (Nrm))
 			self.hasRemixO = True
 			self.Nrm = Nrm
 			self.tRm = np.zeros(Nrm)
@@ -146,7 +146,7 @@ class GamsphPipe(GameraPipe):
 						if ('nCPCP' in Atts):
 							self.nCPCP[i] = hf.attrs['nCPCP']
 							self.sCPCP[i] = hf.attrs['sCPCP']
-				print("\tTime (Min/Max) = %f/%f" % (self.tRm.min(), self.tRm.max()))
+				if doVerbose: print("\tTime (Min/Max) = %f/%f" % (self.tRm.min(), self.tRm.max()))
 				# Sort into time ordering
 				I = self.tRm.argsort()
 				self.tRm = self.tRm[I]
@@ -161,7 +161,7 @@ class GamsphPipe(GameraPipe):
 		if (Nrm > 0):
 			mixtag = Stubs[0] + ".mix"
 			self.hasRemix = True
-			print("Found ReMIX data, reading ...")
+			if doVerbose: print("Found ReMIX data, reading ...")
 			self.mixPipe = GameraPipe(self.fdir, mixtag, doVerbose=False)
 			self.nCPCP = kh5.getTs(rmOStr, sIds=self.sids, aID="nCPCP")
 			self.sCPCP = kh5.getTs(rmOStr, sIds=self.sids, aID="sCPCP")
@@ -190,7 +190,7 @@ class GamsphPipe(GameraPipe):
 			vID (int): The ID of the variable to slice.
 			sID (int, optional): The ID of the slice to retrieve. Defaults to None.
 			vScl (float, optional): The scaling factor for the variable. Defaults to None.
-			doEq (bool, optional): Whether to slice the upper and lower half planes equally. Defaults to True.
+			doEq (bool, optional): Whether to return an equatorial (True) or meridional (False) slice. Defaults to True.
 			doVerb (bool, optional): Whether to print verbose output. Defaults to True.
 			numGhost (int, optional): The number of ghost cells. Defaults to 0.
 
@@ -229,18 +229,24 @@ class GamsphPipe(GameraPipe):
 		return Qk
 	
 	#Standard equatorial dbz (in nT)
-	def DelBz(self, s0=0):
+	def DelBz(self, s0=0, Bz=None):
 		"""
 		Calculate the change in Bz.
 
 		Args:
 			s0 (float): The value of s0 (default: 0).
+			Bz (numpy.ndarray, optional): Already-read equatorial Bz slice
+				(e.g. from a prior EggSlice("Bz", s0) call) to reuse instead
+				of reading it from disk again. Must be what
+				EggSlice("Bz", s0) would return for the same s0. Default
+				(None): read it here, as before.
 
 		Returns:
 			dbz (numpy.ndarray): The change in Bz.
 
 		"""
-		Bz = self.EggSlice("Bz", s0)  # Unscaled
+		if Bz is None:
+			Bz = self.EggSlice("Bz", s0)  # Unscaled
 
 		dbz = Bz * self.bScl - self.BzD
 		return dbz
@@ -251,7 +257,7 @@ class GamsphPipe(GameraPipe):
 		Calculate the equivalent magnetic field magnitude.
 
 		Args:
-			s0 (float): The scaling factor for the magnetic field components. Default is 0.
+			s0 (float): The time slice of the desired magnetic field magnitude. Default is 0.
 
 		Returns:
 			float: The equivalent magnetic field magnitude.
@@ -463,7 +469,7 @@ class GamsphPipe(GameraPipe):
 		else:
 			Ax.text(xy[0], xy[1], SWStr, color=cLab, fontsize=fs, transform=Ax.transAxes, family=ffam, bbox=dict(boxstyle="round", fc=dBoxC))
 	
-	def AddCPCP(self, n, Ax, xy=[0.9,0.95], cLab=dLabC, fs=dLabFS, doBox=True, BoxC=dBoxC):
+	def AddCPCP(self, n, Ax, xy=[0.9,0.95], cLab=dLabC, fs=dLabFS, doBox=True, BoxC=dBoxC, cpcp=None):
 		"""
 		Adds CPCP (North/South) text to the given Axes object.
 
@@ -475,8 +481,11 @@ class GamsphPipe(GameraPipe):
 			fs (float, optional): The font size of the text. Default is dLabFS.
 			doBox (bool, optional): Whether to add a rounded box around the text. Default is True.
 			BoxC (str, optional): The color of the box. Default is dBoxC.
+			cpcp (list, optional): [North, South] CPCP in kV to show instead of
+				the ReMIX values for step n (e.g. kaipy.gamera.msphViz.GetIonCPCP).
 		"""
-		cpcp = self.GetCPCP(n)
+		if cpcp is None:
+			cpcp = self.GetCPCP(n)
 		tStr = "CPCP   (North/South)\n%6.2f / %6.2f [kV]" % (cpcp[0], cpcp[1])
 		if (doBox):
 			Ax.text(xy[0], xy[1], tStr, color=cLab, fontsize=fs, transform=Ax.transAxes, family=ffam, bbox=dict(boxstyle="round", fc=dBoxC))

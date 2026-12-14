@@ -23,17 +23,34 @@ import sys
 # Third-party modules
 import numpy as np
 import h5py
+import matplotlib
+matplotlib.use('Agg')  # Non-interactive backend for fast file-only plotting
 import matplotlib.pyplot as plt
 from astropy.time import Time
 from cdasws import CdasWs
 
 # Kaipy modules
 import kaipy.solarWind
+import kaipy.transform
 from  kaipy.solarWind import swBCplots
 from  kaipy.solarWind.OMNI import OMNI
 from  kaipy.solarWind.WIND import WIND
 from  kaipy.solarWind.SWPC import DSCOVRNC
+from kaipy.solarWind.ARTEMIS import ARTEMIS
+from kaipy.solarWind.ARTMMS import ARTMMS
 from gfz_client import GFZClient
+
+
+import spacepy.coordinates as spc
+
+if hasattr(spc, 'igrf_years') and 2026 not in spc.igrf_years:
+    if isinstance(spc.igrf_years, list):
+        spc.igrf_years.append(2026)
+    elif isinstance(spc.igrf_years, np.ndarray):
+        spc.igrf_years = np.append(spc.igrf_years, 2026)
+
+if hasattr(spc, 'IGRF_MAX_YEAR'):
+    spc.IGRF_MAX_YEAR = 2031.0
 
 cdas = CdasWs()
 
@@ -67,6 +84,7 @@ def bxFit(sw, fileType, filename):
     bxPlotFilename = os.path.basename(filename) + '_bxFit.png'
     print('Saving "%s"' % bxPlotFilename)
     plt.savefig(bxPlotFilename)
+    plt.close()
 
     return coef
 
@@ -145,6 +163,7 @@ def create_command_line_parser():
     parser.add_argument('-bx', action='store_true',default=False,help="Include Bx through ByC and BzC fit coefficients (default: %(default)s)")
     parser.add_argument('-bs', action='store_false',default=True,help="Include Bowshock location (default: %(default)s)")
     parser.add_argument('-interp', action='store_true',default=False,help="Include shaded region on plots where data is interpolated (default: %(default)s)")
+    parser.add_argument('-lowmach', action='store_true',default=False,help="Shade regions red where magnetosonic Mach number is below 1.5 (default: %(default)s)")
     parser.add_argument('-filter', action='store_true',default=False,help="Include additional filtering of data to remove outlier points (default: %(default)s)")
     parser.add_argument('-sig',type=float,metavar="sigma",default=sigma,help="N used in N*sigma used for filtering threshold above which will be thrown out (default: %(default)s)")
     parser.add_argument('-eps', action="store_true",default=False,help="Output eps figure. (default: %(default)s)")
@@ -152,6 +171,7 @@ def create_command_line_parser():
     parser.add_argument('-f107', type=float,default=None,help="Set f10.7 value to use in bcwind file. Only used if no data available. (default: %(default)s)")
     parser.add_argument('-kp',   type=float,default=None,help="Set Kp value to use in bcwind file. Only used if no data available. (default: %(default)s)")
     parser.add_argument('-safe', action='store_true',default=False,help="Run in SAFE mode. Does not create the h5 file if certain conditions are not met (default: %(default)s)")
+    parser.add_argument('-np', type=int, default=2, help="Max worker processes for coordinate transforms (default: %(default)s)")
 
     return parser
 
@@ -171,6 +191,7 @@ def main():
     includeBx = args.bx
     doBs = args.bs
     plotInterped = args.interp
+    plotLowMach = args.lowmach
     doCoarseFilter = args.filter
     sigma = args.sig
     doEps = args.eps
@@ -178,8 +199,10 @@ def main():
     f107Def = args.f107
     kpDef = args.kp
     inSafeMode = args.safe
+    kaipy.transform.NPROC = args.np
+    deltaT = "minutes"
 
-    if (obs == 'OMNIW' and args.fn is None): raise Exception('Error: OMNIW requires -fn to specify a WIND file')
+    #if (obs == 'OMNIW' and args.fn is None): raise Exception('Error: OMNIW requires -fn to specify a WIND file')
 
     t0Str = args.t0
     t1Str = args.t1
@@ -200,98 +223,6 @@ def main():
     # calculating average F10.7 over specified time period, can be converted into a timeseries
     # pulling data from CDAWeb database
     print('Retrieving f10.7 data from CDAWeb')
-
-    try:
-        statusf107,data = cdas.get_data('OMNI2_H0_MRG1HR', ['F10_INDEX1800','KP1800'], t0r,t1r)
-
-        totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
-        tmin = np.arange(totalMin)
-        t107 = data['Epoch']
-        t107min = np.zeros(len(t107))
-        for i in range(len(t107)):
-            t107min[i]=(t107[i]-t0).days*24.0*60.0+(t107[i]-t0).seconds/60
-
-        f107=data['F10_INDEX1800']
-
-        if (np.all(f107 > maxf107)): #bad values set to 999.9 by cdas
-            if inSafeMode:
-                printErrMsg('No valid f10.7 data')
-
-            print(Color.GREEN+'!!!!!!!!!! Warning: No valid f10.7 data, Attempting to take value from previous day !!!!!!!!!!'+Color.END)
-            prevF107 = getPrevDayF107(t0)
-
-            if(prevF107<=maxf107):
-                print(Color.GREEN+'\tSuccesful. Setting to f10.7 to %f'%(prevF107)+Color.END)
-                f107[:] = prevF107
-            else:
-                if f107Def is not None:
-                    print(Color.GREEN+'!!!!!!!!!! Warning: No valid f10.7 data on previous day either. Setting f10.7 to %f!!!!!!!!!!'%(f107Def)+Color.END)
-                    f107[:] = f107Def
-                else:
-                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: No valid f10.7 data on previous day either. Set f10.7 to use with -f107 flag !!!!!!!!!!'+Color.END)
-        elif (f107[0] > maxf107):
-            indF = np.where(f107<maxf107)[0][0]
-            F107start = f107[indF]
-            f107[0] = F107start
-            print(Color.GREEN+'!!!!!!!!!! Warning: f10.7 starts with a bad value (>%d), setting initial value to first good value: %f !!!!!!!!!!'%(maxf107,F107start)+Color.END)
-
-        #Linearly interpolating and converting hourly cadence to minutes
-        f107min = np.interp(tmin, t107min[f107 < maxf107], f107[f107 < maxf107] )
-
-        kp = data['KP1800']
-        client = GFZClient()
-        if (np.all(kp == 99)):
-            try:
-                    (time,index,status) = client.get_kp_index(starttime=t0Str, endtime=t1Str, index='Kp')
-                    tkp = np.zeros(len(time))
-                    for i in range(len(time)):
-                        tkp[i] = (datetime.datetime.strptime(time[i],fmt+"Z") - t0).days*24.0*60.0 + (datetime.datetime.strptime(time[i],fmt+"Z") - t0).seconds/60
-                    kpmin = np.interp(tmin,tkp,index)
-            except:
-                if inSafeMode:
-                    printErrMsg('No valid Kp data')
-
-                if kpDef is not None:
-                    print(Color.BLUE+"!!!!!!!!!! Warning: No valid Kp data, setting all values in array to %d!!!!!!!!!!"%(kpDef)+Color.END)
-                    kp[:]   = kpDef
-                    kpmin   = np.interp(tmin, t107min, kp) # if no good values, setting all to bad values
-                else:
-                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: No valid Kp data. Set Kp to use with -kp flag !!!!!!!!!!'+Color.END)
-        else:
-            if (kp[0] == 99):
-                indF = np.where(kp!=99)[0][0]
-                KpStart = kp[indF]
-                kp[0] = KpStart
-                print(Color.BLUE+'!!!!!!!!!! Warning: Kp starts with a bad value, setting to first good value: %d !!!!!!!!!!'%(KpStart)+Color.END)
-            kpmin   = np.interp(tmin, t107min[kp != 99], kp[kp!=99]/10.0)
-    except Exception as e:
-            if isinstance(e, SystemExit):
-                raise  # Re-raise SystemExit exception
-            else:
-                if inSafeMode:
-                    printErrMsg('Issue pulling f10.7 and kp data from OMNI, need to be set manually.')
-
-                print(Color.DARKCYAN+"+'!!!!!!!!!! Issue pulling f10.7 and kp data from OMNI, setting manually"+Color.END)
-                totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
-                tmin = np.arange(totalMin)
-                totalMin = totalMin-1
-                if f107Def is None:
-                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: Default f10.7 is not set. Update using -f107 flag at execution !!!!!!!!!!'+Color.END)
-                else:
-                    print(Color.DARKCYAN+'\tSetting f10.7 to: %f !!!!!' %(f107Def)+Color.END)
-                    f107min = np.ones(int(totalMin))*f107Def
-                try:
-                    (time,index,status) = getKpindex.getKpindex(t0Str+"Z",t1Str+"Z",'Kp')
-                    tkp = np.zeros(len(time))
-                    for i in range(len(time)):
-                        tkp[i] = (datetime.datetime.strptime(time[i],fmt+"Z") - t0).days*24.0*60.0 + (datetime.datetime.strptime(time[i],fmt+"Z") - t0).seconds/60
-                    kpmin = np.interp(tmin,tkp,index)
-                except:
-                    if kpDef is None:
-                        sys.exit(Color.YELLOW+'!!!!!!!!!! Error: Default Kp is not set. Update using -kp flag at execution !!!!!!!!!!'+Color.END)
-                    else:
-                        print(Color.DARKCYAN+'Setting kp to: %f (can be changed with -kp flag at execution) !!!!!' %(kpDef)+Color.END)
-                        kpmin = np.ones(int(totalMin))*kpDef
 
     if (obs == 'OMNI'):
         fileType = 'OMNI'
@@ -345,10 +276,46 @@ def main():
         filename = args.fn
         doBs = True
 
-        print("Working with OMNIW algorithm")
+        print("Working with OMNI-Wind algorithm")
         # Read the solar wind data into 'sw' object and interpolate over the bad data.
-        sw = eval('kaipy.solarWind.'+fileType+'.'+fileType2)(filename)
-        filename = 'OMNIW_'+filename
+        sw = eval('kaipy.solarWind.'+fileType+'.'+fileType2)(filename,t0,t1)
+        if filename is None:
+            filename = 'OMNIW'
+        else:
+            filename = 'OMNIW_'+filename
+
+    elif (obs == 'OMNIA'):
+        fileType = 'OMNI'
+        fileType2 = 'OMNIA'
+        filename = args.fn
+        doBs = True
+
+        print("Working with OMNI-ACE algorithm")
+        # Read the solar wind data into 'sw' object and interpolate over the bad data.
+        sw = eval('kaipy.solarWind.'+fileType+'.'+fileType2)(filename,t0,t1)
+        if filename is None:
+            filename = 'OMNIA'
+        else:
+            filename = 'OMNIA_'+filename
+
+    elif (obs == 'ARTEMIS'):
+        fileType = 'ARTEMIS'
+
+        print('Retrieving ARTEMIS solar wind data from CDAWeb')
+        # Read the solar wind data into 'sw' object and interpolate over the bad data.
+        sw = eval('kaipy.solarWind.'+fileType+'.'+fileType)(t0,t1)
+        filename = fileType
+
+        deltaT = "seconds"
+
+    elif (obs == 'ARTMMS'):
+        fileType = 'ARTMMS'
+
+        print('Retrieving ARTMMS (ARTEMIS+MMS) solar wind data from CDAWeb')
+        sw = ARTMMS(t0, t1)
+        filename = fileType
+
+        deltaT = "seconds"
 
     elif (obs == 'DSCOVRNC'):
         fileType = 'SWPC'
@@ -377,73 +344,183 @@ def main():
             print("\tNot using Bx fields")
             bCoef = [0.0, 0.0, 0.0]
 
-        # Interpolate to one minute:
-        time_1minute = range(int(sw.data.getData('time_min').min()),
-                             int(sw.data.getData('time_min').max()) )
-        n    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('n'))
-        tp   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('t'))
-        vx   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('vx'))
-        vy   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('vy'))
-        vz   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('vz'))
-        cs   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('cs'))
-        va   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('va'))
-        bx   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('bx'))
-        by   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('by'))
-        bz   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('bz'))
-        b    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('b'))
+        # Preload the time array (Currently in minutes from the base class)
+        time_dat = sw.data.getData('time_min')
+
+        # If we are doing a 1-second high-res grid, convert time_dat to seconds first
+        if deltaT == "seconds":
+            time_dat = time_dat * 60.0
+
+        # Interpolate to integer (This now gives 1-sec steps for ARTMMS, 1-min steps for OMNI)
+        time_arr = range(int(time_dat.min()), int(time_dat.max()))
+        
+        kpmin, f107min = getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode)
+
+        n    = np.interp(time_arr, time_dat, sw.data.getData('n'))
+        tp   = np.interp(time_arr, time_dat, sw.data.getData('t'))
+        vx   = np.interp(time_arr, time_dat, sw.data.getData('vx'))
+        vy   = np.interp(time_arr, time_dat, sw.data.getData('vy'))
+        vz   = np.interp(time_arr, time_dat, sw.data.getData('vz'))
+        cs   = np.interp(time_arr, time_dat, sw.data.getData('cs'))
+        va   = np.interp(time_arr, time_dat, sw.data.getData('va'))
+        bx   = np.interp(time_arr, time_dat, sw.data.getData('bx'))
+        by   = np.interp(time_arr, time_dat, sw.data.getData('by'))
+        bz   = np.interp(time_arr, time_dat, sw.data.getData('bz'))
+        b    = np.interp(time_arr, time_dat, sw.data.getData('b'))
 
         try:
-            ae    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('ae'))
+            ae    = np.interp(time_arr, time_dat, sw.data.getData('ae'))
         except:
-            ae    = np.zeros(len(time_1minute))
+            ae    = np.zeros(len(time_arr))
 
         try:
-            al    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('al'))
+            al    = np.interp(time_arr, time_dat, sw.data.getData('al'))
         except:
-            al    = np.zeros(len(time_1minute))
+            al    = np.zeros(len(time_arr))
 
         try:
-            au    = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('au'))
+            au    = np.interp(time_arr, time_dat, sw.data.getData('au'))
         except:
-            au    = np.zeros(len(time_1minute))
+            au    = np.zeros(len(time_arr))
 
         try:
-            symh  = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('symh'))
+            symh  = np.interp(time_arr, time_dat, sw.data.getData('symh'))
         except:
-            symh  = np.zeros(len(time_1minute))
+            symh  = np.zeros(len(time_arr))
 
         if doBs:
-            bsx   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('xBS'))
-            bsy   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('yBS'))
-            bsz   = np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('zBS'))
+            bsx   = np.interp(time_arr, time_dat, sw.data.getData('xBS'))
+            bsy   = np.interp(time_arr, time_dat, sw.data.getData('yBS'))
+            bsz   = np.interp(time_arr, time_dat, sw.data.getData('zBS'))
+        
+        # Extract spacecraft source info for ARTEMIS dual-spacecraft mode
+        spacecraft_source = None
+        spacecraft_names = None
+        if obs in ('ARTEMIS', 'ARTMMS'):
+            try:
+                meta = sw.data.getData('meta')
+                spacecraft_names = meta.get('spacecraft_names')
+                if 'spacecraft_source' in meta:
+                    # Map spacecraft_source array to time_arr while preserving discrete IDs.
+                    src_array = meta['spacecraft_source']
+                    if hasattr(src_array, '__len__') and len(src_array) == len(time_dat):
+                        # Nearest-neighbor on native time grid keeps transitions crisp.
+                        td = np.asarray(time_dat)
+                        sa = np.asarray(src_array).astype(int)
+                        ta = np.asarray(list(time_arr), dtype=float)
+                        right_idx = np.searchsorted(td, ta, side='left')
+                        right_idx = np.clip(right_idx, 0, len(td) - 1)
+                        left_idx = np.clip(right_idx - 1, 0, len(td) - 1)
+                        use_left = np.abs(ta - td[left_idx]) <= np.abs(td[right_idx] - ta)
+                        nearest_idx = np.where(use_left, left_idx, right_idx)
+                        spacecraft_source = sa[nearest_idx]
+                    elif hasattr(src_array, '__len__') and len(src_array) > 0:
+                        # Fallback for length mismatch: nearest-neighbor in a normalized index space.
+                        src_idx = np.linspace(time_dat.min(), time_dat.max(), len(src_array))
+                        si = np.asarray(src_idx)
+                        sa = np.asarray(src_array).astype(int)
+                        ta = np.asarray(list(time_arr), dtype=float)
+                        right_idx = np.searchsorted(si, ta, side='left')
+                        right_idx = np.clip(right_idx, 0, len(si) - 1)
+                        left_idx = np.clip(right_idx - 1, 0, len(si) - 1)
+                        use_left = np.abs(ta - si[left_idx]) <= np.abs(si[right_idx] - ta)
+                        nearest_idx = np.where(use_left, left_idx, right_idx)
+                        spacecraft_source = sa[nearest_idx]
+
+                    # Fill only short interior 0-id holes for plotting continuity.
+                    if spacecraft_source is not None and len(spacecraft_source) > 0:
+                        sc = spacecraft_source.copy()
+                        max_hole = 60  # points (~1 minute when plotted at 1 Hz)
+                        i = 0
+                        while i < len(sc):
+                            if sc[i] != 0:
+                                i += 1
+                                continue
+                            s = i
+                            while i < len(sc) and sc[i] == 0:
+                                i += 1
+                            e = i - 1
+                            run_len = e - s + 1
+                            left_val = sc[s - 1] if s > 0 else 0
+                            right_val = sc[e + 1] if e + 1 < len(sc) else 0
+                            # Fill only short interior runs with consistent neighbors.
+                            if run_len <= max_hole and left_val > 0 and right_val > 0 and left_val == right_val:
+                                sc[s:e + 1] = left_val
+                        spacecraft_source = sc
+            except Exception as e:
+                print(f"Note: Could not extract spacecraft source info: {e}")
+
+            # ARTMMS always provides names via metadata; plain ARTEMIS doesn't, so default it here.
+            if spacecraft_names is None and obs == 'ARTEMIS':
+                spacecraft_names = {1: 'ARTEMIS P1', 2: 'ARTEMIS P2'}
+
+        if spacecraft_source is not None:
+            uniq_sc = np.unique(spacecraft_source[np.isfinite(spacecraft_source)])
+            c1 = int(np.sum(spacecraft_source == 1))
+            c2 = int(np.sum(spacecraft_source == 2))
+            c0 = int(np.sum(spacecraft_source == 0))
+            print(f"Spacecraft IDs used for plotting: {uniq_sc.tolist()} (counts: id1={c1}, id2={c2}, id0={c0})")
 
         #grab info on where data is interpolated to include on plots if wanted
-        interped = np.zeros((11,len(symh)))
-        interped[0,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isBxInterped'))
-        interped[1,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isByInterped'))
-        interped[2,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isBzInterped'))
-        interped[3,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isVxInterped'))
-        interped[4,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isVyInterped'))
-        interped[5,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isVzInterped'))
-        interped[6,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isNInterped'))
+        def interpFrac(key):
+            try:
+                return np.interp(time_arr, time_dat, sw.data.getData(key))
+            except Exception:
+                return np.zeros(len(time_arr))
+
+        isBxInterp = interpFrac('isBxInterped')
+        isByInterp = interpFrac('isByInterped')
+        isBzInterp = interpFrac('isBzInterped')
+        isVxInterp = interpFrac('isVxInterped')
+        isVyInterp = interpFrac('isVyInterped')
+        isVzInterp = interpFrac('isVzInterped')
+        isNInterp  = interpFrac('isNInterped')
         try:
-            interped[7,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isCsInterped'))
-        except:
-            interped[7,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isTInterped'))
+            isTInterp = interpFrac('isCsInterped')
+        except Exception:
+            isTInterp = interpFrac('isTInterped')
+        isSymHInterp = interpFrac('isSymHInterped')
 
         if doBs:
-          interped[8,:]  =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isxBSInterped'))
-          interped[9,:]  =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('isyBSInterped'))
-          interped[10,:] =np.interp(time_1minute, sw.data.getData('time_min'), sw.data.getData('iszBSInterped'))
+            isxBSInterp = interpFrac('isxBSInterped')
+            isyBSInterp = interpFrac('isyBSInterped')
+            iszBSInterp = interpFrac('iszBSInterped')
 
-        #finding locations where any variable is interpolated
-        isInterp=np.any(interped,axis=0)
-        pltInterp = np.zeros(len(isInterp),dtype=bool)
+        # Kept for the "Interped" dataset written into bcwind.h5 below (a single any-of
+        # summary flag for downstream consumers that just want "was anything bad here").
+        interped = np.zeros((11,len(symh)))
+        interped[0,:], interped[1,:], interped[2,:] = isBxInterp, isByInterp, isBzInterp
+        interped[3,:], interped[4,:], interped[5,:] = isVxInterp, isVyInterp, isVzInterp
+        interped[6,:], interped[7,:] = isNInterp, isTInterp
+        if doBs:
+            interped[8,:], interped[9,:], interped[10,:] = isxBSInterp, isyBSInterp, iszBSInterp
+        isInterp = np.any(interped,axis=0)
+
+        # Each plot panel is shaded only by the flag(s) it actually shows -- OR only applies
+        # within a 3-component panel (B, V), and to the dynamic-pressure panel since it's
+        # derived from both density and velocity. A bad Bx sample no longer paints the
+        # (unrelated) density or SYM/H panels as "interpolated" just because some other
+        # variable was bad at that instant. No shading is passed for the bowshock panel --
+        # see the note in swQuickPlot for why (it collides with the OMNI source color there).
+        n_pts_plot = len(time_arr)
+        pltInterpN = pltInterpT = pltInterpDynP = np.zeros(n_pts_plot, dtype=bool)
+        pltInterpV = pltInterpB = pltInterpSymH = np.zeros(n_pts_plot, dtype=bool)
         if (plotInterped):
-            pltInterp = isInterp
+            pltInterpN    = isNInterp.astype(bool)
+            pltInterpT    = isTInterp.astype(bool)
+            pltInterpDynP = (isNInterp.astype(bool) | isVxInterp.astype(bool)
+                              | isVyInterp.astype(bool) | isVzInterp.astype(bool))
+            pltInterpV    = isVxInterp.astype(bool) | isVyInterp.astype(bool) | isVzInterp.astype(bool)
+            pltInterpB    = isBxInterp.astype(bool) | isByInterp.astype(bool) | isBzInterp.astype(bool)
+            pltInterpSymH = isSymHInterp.astype(bool)
 
         # calculating fast magnetosonic mach number
         mfast = np.sqrt((vx**2+vy**2+vz**2)/(cs**2+va**2))
+
+        # Identify low Mach regions (after mfast calculation)
+        pltLowMach = np.zeros(len(mfast),dtype=bool)
+        if (plotLowMach):
+            pltLowMach = (mfast < minMfast)
 
         #initalize matrix to hold solar wind data
         if doBs:
@@ -453,15 +530,49 @@ def main():
 
         date = sw.data.getData('meta')['Start date']
 
+        if deltaT == "minutes":
+            deltas = [datetime.timedelta(minutes=float(t)) for t in time_arr]
+        elif deltaT == "seconds":
+            deltas = [datetime.timedelta(seconds=float(t)) for t in time_arr]
+
+        # Convert the list of datetimes into a NumPy array
+        full_dates = [date + dt for dt in deltas]
+
+        # Convert relevant quantities to SM Coordinates
+        v_sm = sw._gsm2sm(full_dates, vx,vy,vz)
+        b_sm = sw._gsm2sm(full_dates, bx,by,bz)
+        if doBs:
+            if obs == 'ARTEMIS':
+                # ARTEMIS doBs is propagated observation position; keep X=target plane.
+                bs_sm = (bsx, bsy, bsz)
+            else:
+                bs_sm = sw._gsm2sm(full_dates, bsx,bsy,bsz)
+        tilt = sw._getTiltAngle(full_dates)
+
+        
+        if doBs:
+            #lfmD[i] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i],bs_sm[0],bs_sm[1],bs_sm[2]]
+            lfmD = [time_arr,n,v_sm[0],v_sm[1],v_sm[2],cs,b_sm[0],b_sm[1],b_sm[2],b,tilt,ae,al,au,symh,tp,va,mfast,bs_sm[0],bs_sm[1],bs_sm[2]]
+        else:
+            #lfmD[i] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i]]
+            lfmD = [time_arr,n,v_sm[0],v_sm[1],v_sm[2],cs,b_sm[0],b_sm[1],b_sm[2],b,tilt,ae,al,au,symh,tp,va,mfast]
+        lfmD = np.array(lfmD).T
+
+        '''
         nSub = 0
         vxSub = []
-        for i,time in enumerate(time_1minute):
+        for i,time in enumerate(time_arr):
+            if deltaT == "minutes":
+                deltaTime = datetime.timedelta(minutes=time)
+            elif deltaT == "seconds":
+                deltaTime = datetime.timedelta(seconds=time)
+
             # Convert relevant quantities to SM Coordinates
-            v_sm = sw._gsm2sm(date+datetime.timedelta(minutes=time), vx[i],vy[i],vz[i])
-            b_sm = sw._gsm2sm(date+datetime.timedelta(minutes=time), bx[i],by[i],bz[i])
+            v_sm = sw._gsm2sm(date+deltaTime, vx[i],vy[i],vz[i])
+            b_sm = sw._gsm2sm(date+deltaTime, bx[i],by[i],bz[i])
             if doBs:
-                bs_sm = sw._gsm2sm(date+datetime.timedelta(minutes=time), bsx[i],bsy[i],bsz[i])
-            tilt = sw._getTiltAngle(date+datetime.timedelta(minutes=time))
+                bs_sm = sw._gsm2sm(date+deltaTime, bsx[i],bsy[i],bsz[i])
+            tilt = sw._getTiltAngle(date+deltaTime)
 
             if doBs:
                 #lfmD[i] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i],bs_sm[0],bs_sm[1],bs_sm[2]]
@@ -469,10 +580,13 @@ def main():
             else:
                 #lfmD[i] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i]]
                 lfmD[i,:] = [time,n[i],v_sm[0],v_sm[1],v_sm[2],cs[i],b_sm[0],b_sm[1],b_sm[2],b[i],tilt,ae[i],al[i],au[i],symh[i],tp[i],va[i],mfast[i]]
-            
+            '''
+        nSub = 0
+        vxSub = []
+        for i,time in enumerate(time_arr):
             if mfast[i] < minMfast:
                 nSub += 1
-                vxSub.append(v_sm[0])
+                vxSub.append(v_sm[0][i])
 
         if nSub > 0:
             import kaipy.gamera.gamGrids as gg
@@ -483,7 +597,8 @@ def main():
             #Calculate Rout in sunward direction from grid
             Rout  = np.sqrt(xx0[-1,0]**2.0  + yy0[-1,0]**2.0) #[Re]
             Re_km    = 6378.1
-            maxVsub  = abs(max(vxSub))
+            vxSub_all = np.concatenate([np.atleast_1d(v) for v in vxSub])
+            maxVsub = np.abs(vxSub_all).max()
             nSubCrit = (Rout*Re_km)/maxVsub/60.0 # mins
             if inSafeMode and (nSub > nSubCrit):
                 printErrMsg("Low Mach number solar wind persists for too long (%d minutes)"%(nSub))
@@ -491,7 +606,7 @@ def main():
             print()
             print(Color.CYAN+"!!!!!!!!!! WARNING LOW MACH NUMBER:  Mfast < %.3f for %d minutes, may want to extend grid !!!!!!!!!!"%(minMfast,nSub)+Color.END)
             print()
-
+        
         print("Converting to Gamera solar wind file")
         Nt,Nv = lfmD.shape
         print("\tFound %d variables and %d lines"%(Nv,Nt))
@@ -499,16 +614,17 @@ def main():
         #Convert LFM time to seconds and reset to start at 0
         print("\tOffsetting from LFM start (%5.2f min) to Gamera start (%5.2f min)"%(TsL,TsG))
         T0 = lfmD[:,0].min()
-        T = (lfmD[:,0]-TsL+TsG)*60
+        if deltaT == "minutes":
+            T = (lfmD[:,0]-TsL+TsG)*60
+        elif deltaT == "seconds":
+            T = (lfmD[:,0]-TsL+TsG)
 
         #Calculating time in UT
-        UT = []
-        [UT.append(np.bytes_(date+datetime.timedelta(seconds=i)).strip()) for i in T]
+        UT = np.array([np.bytes_(date+datetime.timedelta(seconds=i)).strip() for i in T])
 
         #Calculating time in MJD
-        MJD = []
         mjdRef=Time(date).mjd
-        [MJD.append(mjdRef+i/86400.0) for i in T]
+        MJD = mjdRef + np.array(T)/86400.0
 
         #Density, temperature, magnetic field, and tilt don't require scaling
         D   = lfmD[:,1]
@@ -551,9 +667,11 @@ def main():
 
         print('Saving "%s"' % swPlotFilename)
         if doBs:
-            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,xBS,yBS,zBS,doEps=doEps)
+            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,swPlotFilename,xBS,yBS,zBS,doEps=doEps,lowMachShade=pltLowMach,spacecraftShade=spacecraft_source,spacecraftNames=spacecraft_names,
+                                                    interpN=pltInterpN,interpT=pltInterpT,interpDynP=pltInterpDynP,interpV=pltInterpV,interpB=pltInterpB,interpSymH=pltInterpSymH)
         else:
-            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,swPlotFilename,doEps=doEps)
+            kaipy.solarWind.swBCplots.swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,swPlotFilename,doEps=doEps,lowMachShade=pltLowMach,spacecraftShade=spacecraft_source,
+                                                    interpN=pltInterpN,interpT=pltInterpT,interpDynP=pltInterpDynP,interpV=pltInterpV,interpB=pltInterpB,interpSymH=pltInterpSymH)
 
         print("Writing Gamera solar wind to %s"%(fOut))
         with h5py.File(fOut,'w') as hf:
@@ -590,6 +708,124 @@ def main():
     else:
         raise Exception('Error:  Misunderstood output file format.')
 
+def getKPF107(t0,t1,f107Def,kpDef, maxf107, time_arr, deltaT, inSafeMode):
+    
+    # Shared locals used in both normal and fallback paths.
+    fmt = '%Y-%m-%dT%H:%M:%S'
+    t0Str = t0.strftime(fmt)
+    t1Str = t1.strftime(fmt)
+    client = GFZClient()
+
+    try:
+        
+        cdas = CdasWs()
+        t0r = t0.strftime("%Y-%m-%dT%H:%M:%SZ")
+        t1r = t1.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        statusf107,data = cdas.get_data('OMNI2_H0_MRG1HR', ['F10_INDEX1800','KP1800'], t0r,t1r)
+
+        totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
+        #tmin = np.arange(totalMin)
+        t107 = data['Epoch']
+        t107min = np.zeros(len(t107))
+        for i in range(len(t107)):
+            t107min[i]=(t107[i]-t0).days*24.0*60.0+(t107[i]-t0).seconds/60
+
+        f107=data['F10_INDEX1800']
+
+        if (np.all(f107 > maxf107)): #bad values set to 999.9 by cdas
+            if inSafeMode:
+                printErrMsg('No valid f10.7 data')
+
+            print(Color.GREEN+'!!!!!!!!!! Warning: No valid f10.7 data, Attempting to take value from previous day !!!!!!!!!!'+Color.END)
+            prevF107 = getPrevDayF107(t0)
+
+            if(prevF107<=maxf107):
+                print(Color.GREEN+'\tSuccesful. Setting to f10.7 to %f'%(prevF107)+Color.END)
+                f107[:] = prevF107
+            else:
+                if f107Def is not None:
+                    print(Color.GREEN+'!!!!!!!!!! Warning: No valid f10.7 data on previous day either. Setting f10.7 to %f!!!!!!!!!!'%(f107Def)+Color.END)
+                    f107[:] = f107Def
+                else:
+                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: No valid f10.7 data on previous day either. Set f10.7 to use with -f107 flag !!!!!!!!!!'+Color.END)
+        elif (f107[0] > maxf107):
+            indF = np.where(f107<maxf107)[0][0]
+            F107start = f107[indF]
+            f107[0] = F107start
+            print(Color.GREEN+'!!!!!!!!!! Warning: f10.7 starts with a bad value (>%d), setting initial value to first good value: %f !!!!!!!!!!'%(maxf107,F107start)+Color.END)
+
+        #Linearly interpolating and converting hourly cadence to minutes
+        if deltaT == "minutes":
+            f107min = np.interp(time_arr, t107min[f107 < maxf107], f107[f107 < maxf107] )
+        elif deltaT == "seconds":
+            f107min = np.interp(time_arr, t107min[f107 < maxf107]*60.0, f107[f107 < maxf107] )
+
+        kp = data['KP1800']
+        if (np.all(kp == 99)):
+            try:
+                    (time,index,status) = client.get_kp_index(starttime=t0Str, endtime=t1Str, index='Kp')
+                    tkp = np.zeros(len(time))
+                    for i in range(len(time)):
+                        tkp[i] = (datetime.datetime.strptime(time[i],fmt+"Z") - t0).days*24.0*60.0 + (datetime.datetime.strptime(time[i],fmt+"Z") - t0).seconds/60
+                    if deltaT == "seconds":
+                        tkp = tkp*60.0
+                    kpmin = np.interp(time_arr,tkp,index)
+            except:
+                if inSafeMode:
+                    printErrMsg('No valid Kp data')
+
+                if kpDef is not None:
+                    print(Color.BLUE+"!!!!!!!!!! Warning: No valid Kp data, setting all values in array to %d!!!!!!!!!!"%(kpDef)+Color.END)
+                    kp[:]   = kpDef
+                    if deltaT == "seconds":
+                        kpmin   = np.interp(time_arr, t107min*60.0, kp)
+                    else:
+                        kpmin   = np.interp(time_arr, t107min, kp) # if no good values, setting all to bad values
+                else:
+                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: No valid Kp data. Set Kp to use with -kp flag !!!!!!!!!!'+Color.END)
+        else:
+            if (kp[0] == 99):
+                indF = np.where(kp!=99)[0][0]
+                KpStart = kp[indF]
+                kp[0] = KpStart
+                print(Color.BLUE+'!!!!!!!!!! Warning: Kp starts with a bad value, setting to first good value: %d !!!!!!!!!!'%(KpStart)+Color.END)
+            if deltaT == "seconds":
+                kpmin   = np.interp(time_arr, t107min[kp != 99]*60.0, kp[kp!=99]/10.0)
+            else:    
+                kpmin   = np.interp(time_arr, t107min[kp != 99], kp[kp!=99]/10.0)
+    except Exception as e:
+            if isinstance(e, SystemExit):
+                raise  # Re-raise SystemExit exception
+            else:
+                if inSafeMode:
+                    printErrMsg('Issue pulling f10.7 and kp data from OMNI, need to be set manually.')
+
+                print(Color.DARKCYAN+"+'!!!!!!!!!! Issue pulling f10.7 and kp data from OMNI, setting manually"+Color.END)
+                print(Color.DARKCYAN+f"\tUnderlying error: {e}"+Color.END)
+                #totalMin = (t1-t0).days*24.0*60.0+(t1-t0).seconds/60
+                #time_arr = np.arange(totalMin)
+                #totalMin = totalMin-1
+                totalMin = len(time_arr)
+                if f107Def is None:
+                    sys.exit(Color.YELLOW+'!!!!!!!!!! Error: Default f10.7 is not set. Update using -f107 flag at execution !!!!!!!!!!'+Color.END)
+                else:
+                    print(Color.DARKCYAN+'\tSetting f10.7 to: %f !!!!!' %(f107Def)+Color.END)
+                    f107min = np.ones(int(totalMin))*f107Def
+                try:
+                    #(time,index,status) = getKpindex.getKpindex(t0Str+"Z",t1Str+"Z",'Kp')
+                    (time, index, status) = client.get_kp_index(starttime=t0Str, endtime=t1Str, index='Kp')
+                    tkp = np.zeros(len(time))
+                    for i in range(len(time)):
+                        tkp[i] = (datetime.datetime.strptime(time[i],fmt+"Z") - t0).days*24.0*60.0 + (datetime.datetime.strptime(time[i],fmt+"Z") - t0).seconds/60
+                    kpmin = np.interp(time_arr,tkp,index)
+                except:
+                    if kpDef is None:
+                        sys.exit(Color.YELLOW+'!!!!!!!!!! Error: Default Kp is not set. Update using -kp flag at execution !!!!!!!!!!'+Color.END)
+                    else:
+                        print(Color.DARKCYAN+'Setting kp to: %f (can be changed with -kp flag at execution) !!!!!' %(kpDef)+Color.END)
+                        kpmin = np.ones(int(totalMin))*kpDef
+    return kpmin,f107min
 
 
 if __name__ == '__main__':

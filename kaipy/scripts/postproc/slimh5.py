@@ -45,21 +45,16 @@ def cntSteps(fname):
 def createfile(iH5,fOut):
     print('Creating new output file:',fOut)
     oH5 = h5py.File(fOut,'w')
-
     #Start by scraping all variables from root
     #Copy root attributes
     for k in iH5.attrs.keys():
         aStr = str(k)
         oH5.attrs.create(k,iH5.attrs[aStr])
     #Copy root groups
-    for Q in iH5.keys():
+    keys = [k for k in iH5.keys() if "Step" not in k and cacheName not in k]
+    for Q in keys:
         sQ = str(Q)
-        #Don't include stuff that starts with "Step"
-        if "Step" not in sQ and cacheName not in sQ:
-            if isinstance(iH5[sQ], h5py.Group):
-                oH5.copy(iH5[sQ], oH5)
-            else:
-                oH5.create_dataset(sQ,data=iH5[sQ])
+        oH5.copy(iH5[sQ],oH5)
     return oH5
 
 
@@ -154,20 +149,7 @@ def main():
             if(not p): nOut = nOut+1 # use the same group numbers as originally in file - frt
 
             print("Copying %s to %s"%(gIn,gOut))
-
-            oH5.create_group(gOut)
-            #Root atts
-            for k in iH5[gIn].attrs.keys():
-                aStr = str(k)
-                oH5[gOut].attrs.create(k,iH5[gIn].attrs[aStr])
-            #Root vars
-            for Q in iH5[gIn].keys():
-                sQ = str(Q)
-                #print("\tCopying %s"%(sQ))
-                oH5[gOut].create_dataset(sQ,data=iH5[gIn][sQ])
-                for k in iH5[gIn][sQ].attrs.keys():
-                    aStr = str(k)
-                    oH5[gOut][sQ].attrs.create(k,iH5[gIn][sQ].attrs[aStr])
+            oH5.copy(iH5[gIn],oH5,name=gOut)
         
         #If cache present
         #Add the cache after steps, select the same steps for the cache that are contained in the

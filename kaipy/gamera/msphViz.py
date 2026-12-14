@@ -14,6 +14,7 @@ import kaipy.kaiViz as kv
 import kaipy.kaiTools as kt
 import kaipy.gamera.magsphere as msph
 import kaipy.remix.remix as remix
+from kaipy.remix._ionoreader import GlobalGridReader
 
 
 dbMax = 25.0
@@ -405,7 +406,7 @@ def CalcTotalErrRel(gsphP, gsphO, nStp, fieldNames, doVerb=True, meanAxis=None):
 	return np.mean(dataRel, axis=meanAxis)
 
 #Plot equatorial field
-def PlotEqB(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True, doBz=False):
+def PlotEqB(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True, doBz=False, doVerb=True):
 	"""
 	Plot the equatorial magnetic field.
 
@@ -437,11 +438,11 @@ def PlotEqB(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True, doBz=Fa
 	if (doClear):
 		Ax.clear()
 
-	Bz = gsph.EggSlice("Bz", nStp, doEq=True)
+	Bz = gsph.EggSlice("Bz", nStp, doEq=True, doVerb=doVerb)
 	if (doBz):
 		Ax.pcolormesh(gsph.xxi, gsph.yyi, Bz, cmap=bzCM, norm=vBZ)
 	else:
-		dbz = gsph.DelBz(nStp)
+		dbz = gsph.DelBz(nStp, Bz=Bz)
 		Ax.pcolormesh(gsph.xxi, gsph.yyi, dbz, cmap=dbCM, norm=vDB)
 
 	Ax.contour(kv.reWrap(gsph.xxc), kv.reWrap(gsph.yyc), kv.reWrap(Bz), [0.0], colors=bz0Col, linewidths=cLW)
@@ -528,17 +529,13 @@ def PlotJyXZ(gsph, nStp, xyBds, Ax, AxCB=None, jScl=None, doDeco=True):
 		jScl = 1.0
 	vJ = kv.genNorm(jMax)
 	jCMap = "PRGn"
-	Nc = 15
-	cVals = np.linspace(-jMax, jMax, Nc)
 
 	if AxCB is not None:
 		AxCB.clear()
 		kv.genCB(AxCB, vJ, "Jy [nA/m2]", cM=jCMap)
 	Q = jScl * gsph.EggSlice("Jy", nStp, doEq=False)
 	# Zero out first shell b/c bad derivative
-	print(Q.shape)
 	Q[0:2, :] = 0.0
-	# Ax.contour(kv.reWrap(gsph.xxc), kv.reWrap(gsph.yyc), kv.reWrap(Q), cVals, norm=vJ, cmap=jCMap, linewidths=cLW)
 	Ax.pcolormesh(gsph.xxi, gsph.yyi, Q, norm=vJ, cmap=jCMap)
 	kv.SetAx(xyBds, Ax)
 	if doDeco:
@@ -589,8 +586,12 @@ def PlotEqEphi(gsph, nStp, xyBds, Ax, AxCB=None, doClear=True, doDeco=True):
 	Ey = (Vx * Bz - Vz * Bx) * 0.001
 	Ez = -(Vx * By - Vy * Bx) * 0.001
 
-	# coordinate transform
-	ppc = np.arctan2(gsph.yyc, gsph.xxc)
+	# coordinate transform (xxc/yyc are the static grid, unchanged across
+	# steps of a run, so this is cached on gsph after the first call
+	# instead of being recomputed every frame)
+	if not hasattr(gsph, '_ppc_eq'):
+		gsph._ppc_eq = np.arctan2(gsph.yyc, gsph.xxc)
+	ppc = gsph._ppc_eq
 	theta = np.pi  # eq plane
 	Er, Et, Ep = kt.xyz2rtp(ppc, theta, Ex, Ey, Ez)
 
@@ -641,24 +642,52 @@ def AddIonBoxes(gs, ion):
 
 	Args:
 		gs (GridSpec): The GridSpec object to which the ion boxes will be added.
-		ion: The ion object.
+		ion: The ion object: a kaipy.remix.remix.remix reader of a legacy mix
+			file, or a kaipy.remix.volt.volt reader of a split-apart Voltron run.
 
 	Returns:
-		None
+		list: The [northern, southern] polar Axes that were added, so that
+		callers reusing one figure across frames can remove them.
 	"""
 	gsRM = gs.subgridspec(20, 20)
 
 	wXY = 6
 	dX = 1
 	dY = 1
+	cells = {'NORTH': gsRM[dY:dY+wXY, dX:dX+wXY],    # Northern
+			 'SOUTH': gsRM[-dY-wXY:-dY, dX:dX+wXY]}  # Southern
 
-	# Northern
-	ion.init_vars('NORTH')
-	ax = ion.plot('current', gs=gsRM[dY:dY+wXY, dX:dX+wXY], doInset=True)
+	axs = []
+	for h in ('NORTH', 'SOUTH'):
+		if isinstance(ion, GlobalGridReader):
+			if not ion.Initialized:
+				ion.init_vars(['current', 'potential'])
+			# min_lat=40 roughly matches the extent of the legacy mix grid's insets
+			axs.append(ion.plot('current', gs=cells[h], doInset=True, hemisphere=h, min_lat=40.))
+		else:
+			ion.init_vars(h, sliced='pot')
+			axs.append(ion.plot('current', gs=cells[h], doInset=True))
+	return axs
 
-	# Southern
-	ion.init_vars('SOUTH')
-	ax = ion.plot('current', gs=gsRM[-dY-wXY:-dY, dX:dX+wXY], doInset=True)
+def GetIonCPCP(ion):
+	"""
+	Cross polar cap potential [kV] of each hemisphere, as the max - min of
+	the reader's potential (e.g. for a Volt file, which, unlike the legacy
+	mix file, does not store nCPCP/sCPCP).
+
+	Args:
+		ion: A kaipy.remix reader (remix, volt or dk) that has been
+			initialized (see AddIonBoxes).
+
+	Returns:
+		list: [North, South] CPCP in kV.
+	"""
+	cpcp = []
+	for h in ('NORTH', 'SOUTH'):
+		ion.set_hemisphere(h)
+		pot = ion['potential']
+		cpcp.append(pot.max() - pot.min())
+	return cpcp
 
 def plotPlane(gsph, data, xyBds, Ax, AxCB, var='D', vMin=None, vMax=None, doDeco=True, cmap='viridis', doLog=False, midp=None, doVert=False):
 	"""

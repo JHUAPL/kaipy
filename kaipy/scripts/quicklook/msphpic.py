@@ -16,6 +16,8 @@ Eric Winter (eric.winter@jhuapl.edu)
 import argparse
 import os
 
+import h5py
+
 # Import supplemental modules.
 import matplotlib as mpl
 import matplotlib.gridspec as gridspec
@@ -25,7 +27,8 @@ import numpy as np
 import warnings
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 from multiprocessing import Pool
-from psutil import cpu_count
+import multiprocessing
+import tqdm
 
 # Import project-specific modules.
 from kaipy import cdaweb_utils
@@ -38,7 +41,9 @@ import kaipy.kaiViz as kv
 import kaipy.kaiTools as ktools
 import kaipy.kdefs as kdefs
 import kaipy.remix.remix as remix
+import kaipy.remix.volt as volt
 import kaipy.raiju.raijuViz as rv
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus_for_grid, imap_unordered_with_timeout
 
 # Program constants and defaults
 
@@ -80,6 +85,28 @@ def findIM(indir: str, tag: str) -> str:
         return "RCM"
     else:
         return None
+
+def voltHasIonData(fname: str) -> bool:
+    """Check that a Volt file has the datasets the ionosphere panels need.
+
+    Older Volt files have no 'TubeShell/J11i' under their steps; for those the
+    ionosphere panels are drawn from the ReMIX file instead.
+
+    Args:
+        fname (str): Path to the Volt HDF5 file.
+
+    Returns:
+        bool: True if the first step holds 'TubeShell/J11i'.
+    """
+    try:
+        with h5py.File(fname, 'r') as f:
+            for k in f.keys():
+                if k.startswith('Step#'):
+                    return 'TubeShell' in f[k] and 'J11i' in f[k]['TubeShell']
+    except OSError:
+        pass
+    return False
+
 
 def addIMBox(Ax, bnds):
     """
@@ -222,6 +249,8 @@ def makePlot(i,spacecraft,nStp, args, varDict):
     rcmdata = varDict.get('rcmdata', None)
     raiI = varDict.get('raiI', None)
     rmxChk = varDict.get('rmxChk', None)
+    doVOLT = varDict.get('doVOLT', False)
+    voltChk = varDict.get('voltChk', None)
     gsph = varDict.get('gsph', None)
     xyBds = varDict.get('xyBds', None)
     branch = varDict.get('branch', 'unknown')
@@ -229,9 +258,6 @@ def makePlot(i,spacecraft,nStp, args, varDict):
     figSz = varDict.get('figSz', (12, 7.5))
     imName = varDict.get('imName', None)
 
-
-    # Init figure
-    fig = plt.figure(figsize=figSz)
 
     # Disable some warning spam if not debug
     if not debug:
@@ -250,12 +276,19 @@ def makePlot(i,spacecraft,nStp, args, varDict):
     if not do_overwrite and os.path.exists(outPath) and do_vid:
         return
 
-    # Open remix data if available.
-    if doMIX:
+    # Init figure
+    fig = plt.figure(figsize=figSz)
+
+    # Open the ionosphere data if available: Volt (split-apart Voltron run)
+    # is preferred over the legacy ReMIX file.
+    ion = None
+    if doVOLT:
+        ion = volt.volt(voltChk, nStp)
+    elif doMIX:
         print("Found ReMIX data")
         ion = remix.remix(rmxChk, nStp)
-        if debug:
-            print("ion = %s" % ion)
+    if debug:
+        print("ion = %s" % ion)
 
     gs = gridspec.GridSpec(3, 6, height_ratios=[20, 1, 1], hspace=0.025)
     if debug:
@@ -276,8 +309,9 @@ def makePlot(i,spacecraft,nStp, args, varDict):
         print("AxC3 = %s" % AxC3)
 
     # Create the field-aligned current colorbar on Axes #2.
+    facMax = ion.variables['current']['max'] if ion is not None else remix.facMax
     cbM = kv.genCB(
-        AxC2, kv.genNorm(remix.facMax), "FAC", cM=remix.facCM, Ntk=4
+        AxC2, kv.genNorm(facMax), "FAC", cM=remix.facCM, Ntk=4
     )
     AxC2.xaxis.set_ticks_position('top')
     if debug:
@@ -318,10 +352,12 @@ def makePlot(i,spacecraft,nStp, args, varDict):
             # Show the IM region as a box.
         addIMBox(AxL,inset_bnds)
 
-    # Plot the REMIX data, if requested.
-    if doIon:
-        gsph.AddCPCP(nStp, AxR, xy=[0.610, 0.925])
+    # Plot the ionosphere (Volt or REMIX) data, if requested and available.
+    if doIon and ion is not None:
         mviz.AddIonBoxes(gs[0, 3:], ion)
+        # Volt files don't store CPCP, so compute it from the potential
+        cpcp = mviz.GetIonCPCP(ion) if doVOLT else None
+        gsph.AddCPCP(nStp, AxR, xy=[0.610, 0.925], cpcp=cpcp)
 
     # Show the MPI decomposition, if requested.
     if doMPI:
@@ -405,6 +441,24 @@ def makePlot(i,spacecraft,nStp, args, varDict):
 
     # Save the plot to a file.
     kv.savePic(outPath, bLenX=45)
+    plt.close(fig)
+
+
+# Per-run data shared by every frame (varDict holds gsph/rcmdata/raiI, which
+# can be large). It is handed to each worker once through the Pool
+# initializer instead of being pickled into every task tuple; with the
+# default 'fork' start method the worker simply inherits it.
+_sharedVarDict = None
+
+
+def _init_worker(varDict):
+    global _sharedVarDict
+    _sharedVarDict = varDict
+
+
+def makePlot_wrapper(args_tuple):
+    i, spacecraft, nStp, args = args_tuple
+    return makePlot(i, spacecraft, nStp, args, _sharedVarDict)
 
 
 def main():
@@ -457,17 +511,28 @@ def main():
     if debug:
         print("imName = %s" % imName)
 
-    # Check for the presence of remix results.
+    # Check for the presence of remix results, and of Volt results from a
+    # split-apart Voltron run (preferred for the ionosphere panels).
     rmxChk = os.path.join(fdir, "%s.mix.h5" % ftag)
     doMIX = os.path.exists(rmxChk)
+    voltChk = os.path.join(fdir, "%s.volt.h5" % ftag)
+    doVOLT = os.path.exists(voltChk)
+    if doVOLT and not voltHasIonData(voltChk):
+        # Older Volt layout: fall back to ReMIX for the ionosphere panels
+        doVOLT = False
     if debug:
         print("rmxChk = %s" % rmxChk)
         print("doMIX = %s" % doMIX)
+        print("voltChk = %s" % voltChk)
+        print("doVOLT = %s" % doVOLT)
+    if doVOLT:
+        print("Found Volt data")
 
     # Get branch/hash info
-    if doMIX:
-        branch = kh5.GetBranch(rmxChk)
-        githash = kh5.GetHash(rmxChk)
+    branch, githash = 'unknown', 'unknown'
+    if doVOLT or doMIX:
+        branch = kh5.GetBranch(voltChk if doVOLT else rmxChk)
+        githash = kh5.GetHash(voltChk if doVOLT else rmxChk)
         if debug:
             print(f'branch/commit: {branch}/{githash}')
 
@@ -512,6 +577,8 @@ def main():
             'rcmdata': rcmdata,
             'raiI': raiI,
             'rmxChk': rmxChk,
+            'doVOLT': doVOLT,
+            'voltChk': voltChk,
             'gsph': gsph,
             'xyBds': xyBds,
             'branch': branch,
@@ -546,6 +613,8 @@ def main():
                     'rcmdata': rcmdata,
                     'raiI': raiI,
                     'rmxChk': rmxChk,
+                    'doVOLT': doVOLT,
+                    'voltChk': voltChk,
                     'gsph': gsph,
                     'xyBds': xyBds,
                     'branch': branch,
@@ -565,6 +634,8 @@ def main():
                 'rcmdata': rcmdata,
                 'raiI': raiI,
                 'rmxChk': rmxChk,
+                'doVOLT': doVOLT,
+                'voltChk': voltChk,
                 'gsph': gsph,
                 'xyBds': xyBds,
                 'branch': branch,
@@ -573,14 +644,56 @@ def main():
                 'imName': imName
             }
             # Make list of parallel arguments
-            ag = ((i,spacecraft,nStp, args, varDict) for i, nStp in enumerate(sIds) )
-            # Check we're not exceeding cpu_count on computer
-            ncpus = min(int(ncpus),cpu_count(logical=False))
-            print('Doing multithreading on ',ncpus,' threads')
-            # Do parallel job
-            with Pool(processes=ncpus) as pl:
-                pl.starmap(makePlot,ag)
-            print("Done making all the images. Go to mixVid folder")
+            ag = [(i, spacecraft, nStp, args) for i, nStp in enumerate(sIds)]
+            # Cap at 2x this job's CPU affinity mask (the real allocation
+            # on whatever node it landed on -- see allocated_cpu_count's
+            # docstring). Empirically profiled (via raijupic.py) on a real
+            # 5640-frame run: 2x was mildly faster than 1x (8.20 vs 7.69
+            # it/s) and 4x showed no further benefit (7.79 it/s), so 2x is
+            # kept for a little headroom rather than pushing higher. The
+            # memory-based cap is disabled for now -- re-enable
+            # (uncomment) if this causes OOM/hangs.
+            ncpus = min(int(ncpus), allocated_cpu_count() * 2)
+            # ncpus = estimate_safe_ncpus_for_grid(ncpus, gsph.Ni * gsph.Nj * gsph.Nk)
+            print('Doing multithreading on', ncpus, 'threads')
+            with Pool(processes=ncpus, maxtasksperchild=1,
+                      initializer=_init_worker, initargs=(varDict,)) as pl:
+                try:
+                    for f in tqdm.tqdm(imap_unordered_with_timeout(pl, makePlot_wrapper, ag), total=len(ag)):
+                        f  # No need for f.result(), just iterate to trigger exceptions
+                except KeyboardInterrupt:
+                    print("Interrupted by user. Terminating worker pool...")
+                    pl.terminate()
+                    pl.join()
+                    return
+                except multiprocessing.TimeoutError:
+                    print(
+                        "A worker did not return a result in time -- it was likely "
+                        "killed (e.g. out of memory) partway through a frame. Try "
+                        "again with a lower -ncpus. Terminating worker pool..."
+                    )
+                    pl.terminate()
+                    pl.join()
+                    raise
+                except RuntimeError as e:
+                    # Python 3.12 can raise this while unwinding
+                    # multiprocessing iterator state during Ctrl-C.
+                    if str(e) == 'release unlocked lock':
+                        print("Interrupted during pool shutdown. Worker pool terminated.")
+                        pl.terminate()
+                        pl.join()
+                        return
+                    print(f"Runtime error in worker process: {e}")
+                    pl.terminate()
+                    pl.join()
+                    raise
+                except Exception as e:
+                    print(f"Error in worker process: {e}")
+                    pl.terminate()
+                    pl.join()
+                    raise  # Optionally re-raise to stop the script
+                pl.terminate()
+            print("Done making all the images. Go to msphVid folder")
 
 if __name__ == "__main__":
     main()

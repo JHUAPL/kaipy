@@ -321,24 +321,7 @@ def interpTSC(gridX, gridY, x, y, var):
 			result += weights[i,j] * var[i,j]
 
 	return result
-def interpTSC(gridX, gridY, x, y, var):
-	""" Conducts a Triangular Shaped Cloud (TSC) interpolation of a 2D variable.
-	
-	Paramters:
-		gridX/gridY: 3-element x & y grid vals (center value is closest grid point to desired interpolation point)
-		x: dim1 of point of interest
-		y: dim2 of point of interest
-		var: 3x3 values of desired variable
-	"""
 
-	weights = interpTSCWeights(gridX, gridY, x, y)
-
-	result = 0
-	for i in range(3):
-		for j in range(3):
-			result += weights[i,j]*var[i,j]
-
-	return result
 
 def interpTSCWeights(gridX, gridY, x, y):
 	"""
@@ -360,21 +343,22 @@ def interpTSCWeights(gridX, gridY, x, y):
 	eta  = (x - gridX[1])/dx
 	zeta = (y - gridY[1])/dy
 
-	def weight1D(eta):
-		return np.array([
-				0.5*(0.5-eta)**2,
-				0.75 - eta**2,
-				0.5*(0.5+eta)**2
-			])
-
-	wX = weight1D(eta)
-	wY = weight1D(zeta)
+	wX = TSCweight1D(eta)
+	wY = TSCweight1D(zeta)
 
 	w2D = np.zeros((3,3))
 	for i in range(3):
 		for j in range(3):
 			w2D[i,j] = wX[i]*wY[j]
 	return w2D
+
+
+def TSCweight1D(eta):
+		return np.array([
+				0.5*(0.5-eta)**2,
+				0.75 - eta**2,
+				0.5*(0.5+eta)**2
+			])
 
 
 def dipoleShift(xyz, r):

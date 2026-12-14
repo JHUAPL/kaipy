@@ -91,13 +91,16 @@ def create_command_line_parser():
     return parser
 
 
-def checkMom2Mom_pnt(raiI: ru.RAIJUInfo, s5: h5.Group, 
+def checkMom2Mom_pnt(raiI: ru.RAIJUInfo, s5: h5.Group,
                      i0: int, j0: int, spcID="BLK",
-                     doIntenPlot=False, doConsoleIO=False) -> m2mData_pnt:
+                     doIntenPlot=False, doConsoleIO=False, arrs=None) -> m2mData_pnt:
+    """
+    arrs: optional pre-read (Pavg_in, Davg_in, Pressure, Density) arrays, so
+        callers looping over many (i0,j0) points (e.g. checkMom2Mom_step) can
+        read each full array once instead of once per point.
+    """
 
     tiote = 4.0
-
-    iStep = np.argmin(np.abs(raiI.times - s5.attrs['time']))
 
     if spcID=="BLK":
         idx_mhd = 0
@@ -114,10 +117,14 @@ def checkMom2Mom_pnt(raiI: ru.RAIJUInfo, s5: h5.Group,
         spc = raiI.species[idx_rai-1]
         mass = kd.Me_cgs*1e-3
 
-    p_mhd = ru.getVar(s5, "Pavg_in")[i0,j0,idx_mhd]
-    d_mhd = ru.getVar(s5, "Davg_in")[i0,j0,idx_mhd]
-    p_rai = ru.getVar(s5, "Pressure")[i0,j0,idx_rai]
-    d_rai = ru.getVar(s5, "Density" )[i0,j0,idx_rai]
+    if arrs is None:
+        arrs = (ru.getVar(s5, "Pavg_in"), ru.getVar(s5, "Davg_in"),
+                ru.getVar(s5, "Pressure"), ru.getVar(s5, "Density"))
+    pavg_in, davg_in, pressure, density = arrs
+    p_mhd = pavg_in[i0,j0,idx_mhd]
+    d_mhd = davg_in[i0,j0,idx_mhd]
+    p_rai = pressure[i0,j0,idx_rai]
+    d_rai = density[i0,j0,idx_rai]
     if spcID=="HOTP": p_mhd = p_mhd / (1 + 1/tiote)  # Get just ions
     if spcID=="HOTE": p_mhd = p_mhd / (1 +   tiote)  # Get just electrons
     t_mhd = 6.25*p_mhd/d_mhd
@@ -154,6 +161,7 @@ def checkMom2Mom_pnt(raiI: ru.RAIJUInfo, s5: h5.Group,
         plt.xscale('log')
         plt.yscale('log')
         plt.ylim([1e4,1e8])
+        iStep = np.argmin(np.abs(raiI.times - s5.attrs['time']))
         plt.title("{}\ni0={}, j0={}\n(X,Y)=({:0.2f},{:0.2f}) R$_E$".format(raiI.UTs[iStep],i0,j0,xmin_cc,ymin_cc))
         fname = f"mom2mom_{i0}_{j0}.png"
         kv.savePic(fname)
@@ -177,10 +185,12 @@ def checkMom2Mom_step(raiI: ru.RAIJUInfo, s5: h5.Group,
     frac_P.mask = mask_cc
     frac_D.mask = mask_cc
     
+    arrs = (ru.getVar(s5, "Pavg_in"), ru.getVar(s5, "Davg_in"),
+            ru.getVar(s5, "Pressure"), ru.getVar(s5, "Density"))
     for j in range(raiI.Nj):
         for i in range(raiI.Ni):
             if mask_cc[i,j]: continue
-            m2m = checkMom2Mom_pnt(raiI, s5, i, j, spcID=spcID,doIntenPlot=False)
+            m2m = checkMom2Mom_pnt(raiI, s5, i, j, spcID=spcID,doIntenPlot=False, arrs=arrs)
             frac_P[i,j] = m2m.p_rai/m2m.p_mhd
             frac_D[i,j] = m2m.d_rai/m2m.d_mhd
             kt_mhd[i,j] = m2m.kt_mhd
@@ -242,8 +252,6 @@ def checkMom2Mom_step(raiI: ru.RAIJUInfo, s5: h5.Group,
 
 def checkMom2Mom_summary(raiI:ru.RAIJUInfo, ut_start:datetime.datetime=None, ut_end:datetime.datetime=None, stride_minutes:float=5):
 
-    f5 = h5.File(raiI.fname,'r')
-
     if ut_start is None:
         iStart = 0
     else:
@@ -267,16 +275,17 @@ def checkMom2Mom_summary(raiI:ru.RAIJUInfo, ut_start:datetime.datetime=None, ut_
     max_D = np.zeros(Nt)
     avg_D = np.zeros(Nt)
 
-    for i, iRai in enumerate(tqdm(range(iStart,iEnd,iStep))):
-        s5 = f5[raiI.stepStrs[iRai]]
-        m2m = checkMom2Mom_step(raiI,s5,spcID="HOTP")
-        timeArr[i] = raiI.UTs[iRai]
-        min_P[i] = np.min(m2m.frac_P)
-        max_P[i] = np.max(m2m.frac_P)
-        avg_P[i] = np.average(m2m.frac_P)
-        min_D[i] = np.min(m2m.frac_D)
-        max_D[i] = np.max(m2m.frac_D)
-        avg_D[i] = np.average(m2m.frac_D)
+    with h5.File(raiI.fname,'r') as f5:
+        for i, iRai in enumerate(tqdm(range(iStart,iEnd,iStep))):
+            s5 = f5[raiI.stepStrs[iRai]]
+            m2m = checkMom2Mom_step(raiI,s5,spcID="HOTP")
+            timeArr[i] = raiI.UTs[iRai]
+            min_P[i] = np.min(m2m.frac_P)
+            max_P[i] = np.max(m2m.frac_P)
+            avg_P[i] = np.average(m2m.frac_P)
+            min_D[i] = np.min(m2m.frac_D)
+            max_D[i] = np.max(m2m.frac_D)
+            avg_D[i] = np.average(m2m.frac_D)
 
     clr_P = "red"
     clr_D = "blue"
@@ -328,18 +337,18 @@ def main(config=None):
         checkMom2Mom_summary(raiI,config['ut_start'],config['ut_end'],config['del_min'])
     if config['mode']=="step":
         iUT = np.argmin(np.abs(raiI.UTs - config['ut_end']))
-        f5 = h5.File(raiI.fname, 'r')
-        s5 = f5[raiI.stepStrs[iUT]]
-        checkMom2Mom_step(raiI, s5, doConsoleIO=True,doPlot=True)
+        with h5.File(raiI.fname, 'r') as f5:
+            s5 = f5[raiI.stepStrs[iUT]]
+            checkMom2Mom_step(raiI, s5, doConsoleIO=True,doPlot=True)
     if config['mode']=="point":
         iUT = np.argmin(np.abs(raiI.UTs - config['ut_end']))
-        f5 = h5.File(raiI.fname, 'r')
-        s5 = f5[raiI.stepStrs[iUT]]
-        phicc = kt.to_center1D(ru.getVar(f5,'Y')[0,:])*180/np.pi
-        iPhi = np.argmin(np.abs(phicc - config['phi0']))
-        active = ru.getVar(s5,'active')[:,iPhi]
-        iColat = np.argmin(np.abs(active - ru.domain['BUFFER']))
-        checkMom2Mom_pnt(raiI, s5, iColat, iPhi,spcID="HOTP",doIntenPlot=True,doConsoleIO=True)
+        with h5.File(raiI.fname, 'r') as f5:
+            s5 = f5[raiI.stepStrs[iUT]]
+            phicc = kt.to_center1D(ru.getVar(f5,'Y')[0,:])*180/np.pi
+            iPhi = np.argmin(np.abs(phicc - config['phi0']))
+            active = ru.getVar(s5,'active')[:,iPhi]
+            iColat = np.argmin(np.abs(active - ru.domain['BUFFER']))
+            checkMom2Mom_pnt(raiI, s5, iColat, iPhi,spcID="HOTP",doIntenPlot=True,doConsoleIO=True)
     
 
 if __name__=="__main__":

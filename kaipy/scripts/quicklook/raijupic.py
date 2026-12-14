@@ -5,6 +5,7 @@ import os
 import argparse
 import sys
 import datetime
+import logging
 
 # Import supplemental modules.
 import h5py as h5
@@ -14,15 +15,27 @@ import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 import cmasher as cmr
 import tqdm
-from functools import partial
-from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import Pool
+import multiprocessing
+
+# eqBnds below is intentionally not square (e.g. [-15,10,-10,10]), which
+# combined with plotXYMin's equal-aspect/adjustable='datalim' axis setup
+# always requires matplotlib to widen one of the requested limits to keep
+# a 1:1 aspect ratio. That's expected/harmless (the plotted view is still
+# correct), but matplotlib logs it via its own logger rather than
+# `warnings.warn`, so it isn't suppressible via warnings.filterwarnings.
+logging.getLogger('matplotlib.axes._base').setLevel(logging.ERROR)
 
 # Import project-specific modules.
 import kaipy.kaiTools as kt
 import kaipy.kaiViz as kv
 import kaipy.kaiH5 as kh5
+import kaipy.gamera.gampp as gampp
+import kaipy.gamera.magsphere as msph
+import kaipy.gamera.msphViz as mviz
 import kaipy.raiju.raijuUtils as ru
 import kaipy.raiju.raijuViz as rv
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus_for_grid, imap_unordered_with_timeout
 
 
 # Program constants and defaults
@@ -32,14 +45,21 @@ description = """Creates simple multi-panel RAIJU figure MAGE run.
 
 # Default identifier for results to read.
 default_runid = "msphere"
-default_vidOut = "qkRaijuVid"
+default_vidOut = "raijuVid"
 default_step = -1
 default_ut = -1
 default_nStride = 10
-domain_opts = ["ACTIVE", "BUFFER"]
-default_domain="ACTIVE"
 default_ncpus = 1
 default_start = 1
+default_runopt = False
+domain_opts = ["ACTIVE", "BUFFER"]
+default_domain="BUFFER"
+projection_opts = ["xy", "sph"]
+default_projection="sph"
+default_pmax_p = 100
+default_pmin_p = 0.5
+default_pmax_e = 30
+default_pmin_e = 0.5
 
 def get_bVol_dipole(f5):
     colats = ru.getVar(f5,'X')  # [rad]
@@ -98,8 +118,8 @@ def create_command_line_parser():
         help="Domain to include (always includes active) (default: %(default)s)"
     )
     parser.add_argument(
-        '-diff',action='store_true', default=False,
-        help="Do difference of some quantities from dipole (default: %(default)s)"
+        '-proj', '-p', dest='proj', choices=projection_opts, default=default_projection,
+        help="Projection to equator (default: %(default)s)"
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true", default=False,
@@ -122,34 +142,103 @@ def create_command_line_parser():
         help="Don't display branch/hash info (default: %(default)s)"
     )
     parser.add_argument(
+        '-runopt', action='store_true', default=False,
+        help="Optimize plots for this specific run (default: %(default)s)"
+    )
+    parser.add_argument(
+        '-pmax', type=float, metavar="nPa", default=default_pmax_p,
+        help="Max pressure for proton plot (default: %(default)s)"
+    )
+    parser.add_argument(
+        '-pmin', type=float, metavar="nPa", default=default_pmin_p,
+        help="Min pressure for proton plot (default: %(default)s)"
+    )
+    parser.add_argument(
+        '-pmax_e', type=float, metavar="nPa", default=default_pmax_e,
+        help="Max pressure for electron plot (default: %(default)s)"
+    )
+    parser.add_argument(
+        '-pmin_e', type=float, metavar="nPa", default=default_pmin_e,
+        help="Min pressure for electron plot (default: %(default)s)"
+    )
+    parser.add_argument(
         '--ncpus', type=int, default=default_ncpus,
         help="Number of threads for parallel vid (default: %(default)s)"
     )
-
+    
     return parser
 
-def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
 
+def genMomentNorms(raiI, config):
+    """
+    Set colorbar ranges for moments.
+    Has default but will use run maxes if config['doRunOpt']=T
+    """
+    # Defaults
+    config['norm_pressEle'   ] = kv.genNorm(config['pmin_e'], config['pmax_e'], doLog=True)
+    config['norm_pressProton'] = kv.genNorm(config['pmin_p'], config['pmax_p'], doLog=True)
+
+    if config['doRunOpt']:
+        if config['doVerbose']: print("Finding max density and pressures")
+        maxDen, maxPress, maxDen_step, maxPress_step = ru.getSpcMomentMaxes(raiI)
+        if maxDen[0] == -1:
+            return  # Older run, doesn't have max moment info. Stick with defaults
+        spcIdx_p = ru.spcIdx(raiI.species, ru.flavs_s['HOTP'])
+        spcIdx_e = ru.spcIdx(raiI.species, ru.flavs_s['HOTE'])
+        config['norm_pressEle'   ] = kv.genNorm(config['pmin_e'], 0.95*maxPress[spcIdx_e], doLog=True)
+        config['norm_pressProton'] = kv.genNorm(config['pmin_p'], 0.95*maxPress[spcIdx_p], doLog=True)
+
+
+def plot_frame(pairs,varDict, config):
+    """
+    Generate and save a single raijupic image
+
+    Args:
+        pairs: tuple with iPlt (video frame number) and nPlt (raiju index to plot)
+        varDict: dictionary holding various model info
+        config: dicitonary of config settings
+    """
     iPlt, nPlt = pairs
+    raiI  = varDict.get("raiI", None)
+
+    if config['doGam']:
+        gampp = varDict.get("gampp", None)
+        ut = raiI.UTs[nPlt]
+        iUT_gam = np.abs(np.array(gampp.UT) - ut).argmin()
+        if np.abs((gampp.UT[iUT_gam] - ut).total_seconds()) > 60:
+            doGam_step = False
+        else:
+            doGam_step = True
+            iUT_gam = gampp.sids[iUT_gam]
+        
+
+
     f5 = h5.File(raiI.fname,'r')
 
     fgSize = (13,7)
-    eqBnds = [-15,10,-10,10]
-    norm_press = kv.genNorm(05e-2,50,doLog=False)
+    #eqBnds = [-15,10,-10,10]
+    eqBnds = [-15,12.5,-12.5,12.5]
+    norm_pressProton = config['norm_pressProton']
+    norm_pressEle    = config['norm_pressEle']
     norm_den   = kv.genNorm(0,10, doLog=False)
+    norm_psphDen = kv.genNorm(0.1, 1000, doLog=True)
     norm_bvol = kv.genNorm(1e-4,1e0,doLog=True)
-    norm_diff_bvol = kv.genNorm(-1e2,1e2,doSymLog=True)
-    norm_ent  = kv.genNorm(1e-4,0.5,doLog=True)
+    norm_temp_ion = kv.genNorm(1, 80,doLog=False)
+    norm_temp_ele = kv.genNorm(1, 20,doLog=False)
+    norm_dBz = kv.genNorm(mviz.dbMax)
+    norm_ent  = kv.genNorm(1e-4,0.3,doLog=False)
     norm_wimag = kv.genNorm(0,1,doLog=False)
-    norm_bMin = kv.genNorm(0.1,1000,doLog=True)
+    norm_srcDT = kv.genNorm(5, 80, doLog=False)
     norm_Tb = kv.genNorm(0,180,doLog=False)
 
     cmap_diff = 'RdBu_r'
+    cmap_dBz  = mviz.dbCM
+    cmap_srcDT = 'viridis'
     cmap_press = cmr.lilac
     cmap_bvol = cmr.dusk
-    cmap_ent = 'gist_earth'
-
-    tickIn_pad = -15
+    cmap_ent = 'terrain'
+    cmap_temp = cmr.ember
+    cmap_psphDen = cmr.nuclear
 
     nRows = 4
     nCols = 4
@@ -163,39 +252,39 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
         axs.append(axRow)
 
     axCol = axs[0]
-    kv.genCB(axCol[0], norm_press, "Proton Pressure [nPa]",cmap_press)
+    kv.genCB(axCol[0], norm_pressProton, "Proton Pressure [nPa]",cmap_press)
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
-    kv.genCB(axCol[3], norm_press, "Electron Pressure [nPa]",cmap_press)
+    kv.genCB(axCol[3], norm_pressEle   , "Electron Pressure [nPa]",cmap_press)
     axCol = axs[1]
-    kv.genCB(axCol[0], norm_den, "Proton Density [#/cc]")
+    #kv.genCB(axCol[0], norm_den, "Proton Density [#/cc]")
+    kv.genCB(axCol[0], norm_temp_ion, "Proton Temperature [keV]", cM = cmap_temp)
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
-    kv.genCB(axCol[3], norm_den, "Electron Density [#/cc]")
+    #kv.genCB(axCol[3], norm_den, "Electron Density [#/cc]")
+    kv.genCB(axCol[3], norm_temp_ele, "Electron Temperature [keV]", cM = cmap_temp)
     axCol = axs[2]
-    if config['doDiff']:
-        bVol_dipole = get_bVol_dipole(f5)
-        bVol_dip_cc = kt.to_center2D(bVol_dipole)
-        kv.genCB(axCol[0], norm_diff_bvol, "(V-V$_d$)/V$_d$",cM=cmap_diff)
-    else:
-        kv.genCB(axCol[0], norm_bvol, "bVol",cmap_bvol)
+    kv.genCB(axCol[0], norm_psphDen, "Plasmasphere Density [#/cc]",cmap_psphDen)
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
     kv.genCB(axCol[3], norm_ent , "Flux tube entropy",cmap_ent)
     axCol = axs[3]
-    kv.genCB(axCol[0], norm_wimag, "wIMAG")
     #kv.genCB(axCol[0], norm_bMin, "bMin [nT]")
+    #kv.genCB(axCol[3], norm_Tb, "Tbounce [s]")
+    if config['doGam']:
+        kv.genCB(axCol[0], norm_dBz, "dBz [nT]",cmap_dBz)
+        kv.genCB(axCol[3], norm_srcDT, "MHD ingestion timescale [s]", cmap_srcDT)
+    else:
+        kv.genCB(axCol[0], norm_bvol, "bVol",cmap_bvol)
+        kv.genCB(axCol[3], norm_wimag, "wIMAG")
     axCol[0].xaxis.set_ticks_position("top")
     axCol[0].xaxis.set_label_position("top")
-    kv.genCB(axCol[3], norm_Tb, "Tbounce [s]")
-
 
     def fillPlots(nPlt):
         for iRow in range(1,nRows-1):
             for iCol in range(nCols):
                 axs[iCol][iRow].clear()
         if raiI.stepStrs[nPlt] == "Step#0":
-            print("WE HAVE ZERO????", nPlt, raiI.stepStrs[nPlt])
             return
         s5 = f5[raiI.stepStrs[nPlt]]
         # H+  press | H+ den  | bVol    | wIMAG
@@ -212,27 +301,53 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
 
         xmin = ru.getVar(s5,'xmin')
         ymin = ru.getVar(s5,'ymin')
-        xmincc = kt.to_center2D(xmin)
-        ymincc = kt.to_center2D(ymin)
+
+        if config['projection']=='xy':
+            xmin_plot = xmin
+            ymin_plot = ymin
+            xmincc_plot = kt.to_center2D(xmin)
+            ymincc_plot = kt.to_center2D(ymin)
+        elif config['projection']=="sph":
+            zmin = ru.getVar(s5,'zmin')
+            rmin = np.sqrt(xmin**2 + ymin**2)
+            rad = np.sqrt(rmin**2 + zmin**2)
+            #xmin_plot = np.ma.masked_where(rmin == 0, xmin*rad/rmin)
+            #ymin_plot = np.ma.masked_where(rmin == 0, ymin*rad/rmin)
+            rmin[rmin==0] = 1
+            xmin_plot = xmin*rad/rmin
+            ymin_plot = ymin*rad/rmin
+            xmincc_plot = kt.to_center2D(xmin_plot)
+            ymincc_plot = kt.to_center2D(ymin_plot)
+
+
         topo = ru.getVar(s5,'topo')
         active = ru.getVar(s5,'active')
         if config['domain'] == "ACTIVE":
             mask_cc = active != ru.domain['ACTIVE']
+            mask_grid = ru.getMask_cornerByCellCondition(active == ru.domain['ACTIVE'])
         elif config['domain'] == "BUFFER":
-            mask_cc = active != ru.domain['INACTIVE']
+            mask_cc = active == ru.domain['INACTIVE']
+            mask_grid = ru.getMask_cornerByCellCondition(active != ru.domain['INACTIVE'])
         mask_corner = topo==ru.topo['OPEN']
         press_all = ru.getVar(s5,'Pressure',mask=mask_cc,broadcast_dims=(2,))
         den_all   = ru.getVar(s5,'Density'  ,mask=mask_cc,broadcast_dims=(2,))
-        tBounce = ru.getVar(s5,'Tbounce',mask=mask_cc)
         vaFrac  = ru.getVar(s5,'vaFrac',mask=mask_corner)
-        pstd_rc  = ru.getVar(s5,'Pstd_in',mask=mask_cc,broadcast_dims=(2,))[:,:,0]
-        bMin  = ru.getVar(s5,'bminZ',mask=mask_corner)
         bVol    = ru.getVar(s5,'bVol'   ,mask=mask_corner)
+        # vaFrac/bVol are corner-shaped (like xmin/ymin), but plotXYMin's
+        # pcolormesh needs its var one cell-size smaller than xmin/ymin to
+        # recognize them as explicit cell edges; passing an equal-shape var
+        # instead makes it infer edges from these (non-monotonic, curvilinear
+        # bmin-footpoint) coordinates treated as cell centers, which triggers
+        # a matplotlib warning and is a less robust edge computation.
+        vaFrac_cc = kt.to_center2D(vaFrac)
         bVol_cc = kt.to_center2D(bVol)
 
         pot_corot = ru.getVar(s5, 'pot_corot', mask=mask_corner)
         pot_iono  = ru.getVar(s5, 'pot_iono' , mask=mask_corner)
         pot_total = pot_corot + pot_iono
+
+        xmin_grid = np.ma.masked_where(mask_grid, xmin_plot)
+        ymin_grid = np.ma.masked_where(mask_grid, ymin_plot)
 
         press_p = press_all[:,:,spcIdx_p+1]  # First slot is bulk
         press_e = press_all[:,:,spcIdx_e+1]
@@ -243,33 +358,60 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
         levels_psphDen = [1,10,100,1000]
         levels_pot = np.arange(-250, 255, 5)
 
+        tempMask_p = np.logical_or(den_p < 0.1, press_p < 0.1)
+        tempMask_e = np.logical_or(den_e < 0.1, press_e < 0.1)
+        temp_p = np.ma.masked_where(tempMask_p, 6.25*press_p/den_p)
+        temp_e = np.ma.masked_where(tempMask_e, 6.25*press_e/den_e)
+
+        def plotActiveContour(ax):
+            ax.contour(xmincc_plot,ymincc_plot,active,levels=[0.5],colors='orange', linewidths=0.8, alpha=0.75)
+
+
         axCol = axs[0]
-        rv.plotXYMin(axCol[1], xmin, ymin, press_p,norm=norm_press,bnds=eqBnds,cmap=cmap_press)
-        axCol[1].contour(xmin, ymin, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
-        rv.plotXYMin(axCol[2], xmin, ymin, press_e,norm=norm_press,bnds=eqBnds,cmap=cmap_press)
-        axCol[2].contour(xmin, ymin, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
+        rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, press_p,norm=norm_pressProton,bnds=eqBnds,cmap=cmap_press)
+        axCol[1].contour(xmin_plot, ymin_plot, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
+        plotActiveContour(axCol[1])
+        rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, press_e,norm=norm_pressEle   ,bnds=eqBnds,cmap=cmap_press)
+        axCol[2].contour(xmin_plot, ymin_plot, pot_total, levels=levels_pot, colors='white',linewidths=0.5, alpha=0.3)
+        plotActiveContour(axCol[2])
 
         axCol = axs[1]
-        rv.plotXYMin(axCol[1], xmin, ymin, den_p,norm=norm_den,bnds=eqBnds)
-        axCol[1].contour(xmincc, ymincc, den_psph,levels=levels_psphDen,colors='white',linewidths=0.5,alpha=0.4)
-        rv.plotXYMin(axCol[2], xmin, ymin, den_e,norm=norm_den,bnds=eqBnds)
+        #rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, den_p,norm=norm_den,bnds=eqBnds)
+        rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, temp_p,norm=norm_temp_ion,cmap=cmap_temp,bnds=eqBnds)
+        axCol[1].contour(xmincc_plot, ymincc_plot, den_psph,levels=levels_psphDen,colors='white',linewidths=0.5,alpha=0.4)
+        plotActiveContour(axCol[1])
+        #rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, den_e,norm=norm_den,bnds=eqBnds)
+        rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, temp_e,norm=norm_temp_ele,cmap=cmap_temp,bnds=eqBnds)
+        plotActiveContour(axCol[2])
 
         axCol = axs[2]
-        if config['doDiff']:
-            d_bVol_cc = (bVol_cc - bVol_dip_cc)/bVol_dip_cc
-            rv.plotXYMin(axCol[1], xmin, ymin, d_bVol_cc,norm=norm_diff_bvol,cmap=cmap_diff,bnds=eqBnds)
-        else:
-            rv.plotXYMin(axCol[1], xmin, ymin, bVol_cc,norm=norm_bvol,bnds=eqBnds,cmap=cmap_bvol)
-        axCol[1].contour(xmincc,ymincc,active,levels=[0.5],colors='orange')
-        rv.plotXYMin(axCol[2], xmin, ymin, entropy,norm=norm_ent ,bnds=eqBnds,cmap=cmap_ent)
+        rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, den_psph,norm=norm_psphDen,bnds=eqBnds,cmap=cmap_psphDen)
+        axCol[1].contour(xmincc_plot, ymincc_plot, den_psph,levels=levels_psphDen,colors='white',linewidths=0.5,alpha=0.4)
+        plotActiveContour(axCol[1])
+        rv.drawGrid(axCol[1], xmin_grid, ymin_grid, alpha=0.7)
+        rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, entropy ,norm=norm_ent    ,bnds=eqBnds,cmap=cmap_ent)
+        plotActiveContour(axCol[2])
 
         axCol = axs[3]
-        rv.plotXYMin(axCol[1], xmin, ymin, vaFrac,norm=norm_wimag,bnds=eqBnds)
-        #axCol[1].contour(xmin, ymin, vaFrac, levels=np.arange(0,1.1,0.1),colors='black',alpha=0.4)
-        #axCol[1].contour(xmin, ymin, bMin, levels=[5,10], colors='black', alpha=0.4)
-        #axCol[1].contour(xmincc, ymincc, pstd_rc, levels=[0.5], colors='black', alpha=0.4)
-        axCol[1].contour(xmincc,ymincc,active,levels=[0.5],colors='orange')
-        rv.plotXYMin(axCol[2], xmin, ymin, tBounce,norm=norm_Tb,bnds=eqBnds)
+
+        if config['doGam'] and doGam_step:
+            Bz = mviz.PlotEqB(gampp, iUT_gam, eqBnds, axCol[1], AxCB=None, doDeco=False, doBz=False, doVerb=False)
+            kv.addEarth2D(ax=axCol[1])
+            axCol[1].grid(alpha=0.25)
+
+            srcDT = gampp.EggSlice("SrcDT", iUT_gam, doEq=True, doVerb=False)
+            axCol[2].pcolormesh(gampp.xxi, gampp.yyi, srcDT, cmap=cmap_srcDT, norm=norm_srcDT)
+            kv.addEarth2D(ax=axCol[2])
+            kv.SetAx(eqBnds, axCol[2])
+            axCol[2].grid(alpha=0.25)
+        else:
+            rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, bVol_cc,norm=norm_bvol,bnds=eqBnds,cmap=cmap_bvol)
+            rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, vaFrac_cc,norm=norm_wimag,bnds=eqBnds)
+        lvls_bVol = np.logspace(-3,1,15)
+        axCol[1].contour(xmin_plot, ymin_plot, bVol, levels=lvls_bVol, colors='green',linewidths=0.5, alpha=0.45)
+        plotActiveContour(axCol[1])
+        plotActiveContour(axCol[2])
+        #rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, tBounce,norm=norm_Tb,bnds=eqBnds)
         #axCol[1].tick_params(axis="x",direction="in", pad=tickIn_pad)
         #axCol[2].tick_params(axis="x",direction="in", pad=tickIn_pad)
         #axCol[1].yaxis.set_major_formatter(mtk.NullFormatter())
@@ -288,16 +430,27 @@ def plot_frame(pairs,raiI: ru.RAIJUInfo, config):
         outdir = config['vidOut']
         kh5.CheckDirOrMake(outdir)
         fillPlots(nPlt)
-        fname = "vid.{:>04d}.png".format(iPlt)
+        fname = "raijupic.{:>04d}.png".format(iPlt)
         kv.savePic(os.path.join(outdir, fname))
 
     # Clean up
+    f5.close()
     plt.close()
 
-def makeSuperPlot(raiI, config):
+def plot_frame_wrapper(args_tuple):
+    return plot_frame(*args_tuple)
+
+def makeSuperPlot(varDict, config):
+    """
+    Main entry point into plot making. Manage single plot or parallel video making
+
+    Args:
+        varDict: dictionary holding various model info
+        config: dicitonary of config settings
+    """
 
     if not config['doVid']:
-        plot_frame((0,config['nPlt']),raiI, config)  # keep your original single-frame mode
+        plot_frame((0,config['nPlt']),varDict, config)  # keep your original single-frame mode
         return
 
     # Create the plots in a memory buffer.
@@ -311,16 +464,58 @@ def makeSuperPlot(raiI, config):
     frame_indices = list(range(config['nStart'], config['nPlt'], config['nStride']))
     frame_pairs = list(enumerate(frame_indices))
 
-    # Pass only necessary lightweight args
-    worker = partial(
-        plot_frame,
-        raiI=raiI,
-        config=config
-    )
-    nCPU = config.get("nCPU", os.cpu_count() or 8)
+    args_list = [((idx, frame_idx), varDict, config) for idx, frame_idx in frame_pairs]
 
-    with ProcessPoolExecutor(max_workers=nCPU) as executor:
-        list(tqdm.tqdm(executor.map(worker, frame_pairs), total=len(frame_pairs)))
+    # Cap at 2x this job's CPU affinity mask (the real allocation on
+    # whatever node it landed on -- see allocated_cpu_count's docstring).
+    # Empirically profiled on a real 5640-frame run: 2x was mildly faster
+    # than 1x (8.20 vs 7.69 it/s) and 4x showed no further benefit (7.79
+    # it/s), so 2x is kept for a little headroom rather than pushing
+    # higher. The memory-based cap is disabled for now -- re-enable
+    # (uncomment) if this causes OOM/hangs.
+    base_cpus = allocated_cpu_count()
+    ncpus = min(int(config.get("nCPU", 1)), base_cpus * 2)
+    # ncpus = estimate_safe_ncpus_for_grid(ncpus, varDict['raiI'].Ni * varDict['raiI'].Nj)
+    print('Doing multithreading on', ncpus, 'threads out of', base_cpus, 'allocated (x2 =', base_cpus * 2, ')')
+
+    with Pool(processes=ncpus, maxtasksperchild=1) as pool:
+        try:
+            for f in tqdm.tqdm(imap_unordered_with_timeout(pool, plot_frame_wrapper, args_list), total=len(args_list)):
+                f  # No need for f.result(), just iterate to trigger exceptions
+        except KeyboardInterrupt:
+            print("Interrupted by user. Terminating worker pool...")
+            pool.terminate()
+            pool.join()
+            return
+        except multiprocessing.TimeoutError:
+            print(
+                "A worker did not return a result in time -- it was likely "
+                "killed (e.g. out of memory) partway through a frame. Try "
+                "again with a lower -ncpus. Terminating worker pool..."
+            )
+            pool.terminate()
+            pool.join()
+            raise
+        except RuntimeError as e:
+            # Python 3.12 can raise this while unwinding multiprocessing
+            # iterator state during Ctrl-C.
+            if str(e) == 'release unlocked lock':
+                print("Interrupted during pool shutdown. Worker pool terminated.")
+                pool.terminate()
+                pool.join()
+                return
+            print(f"Runtime error in worker process: {e}")
+            pool.terminate()
+            pool.join()
+            raise
+        except Exception as e:
+            print(f"Error in worker process: {e}")
+            pool.terminate()
+            pool.join()
+            raise
+        pool.terminate()
+
+    print("Done making all the images.")
 
 def main():
     """Main function to run the script."""
@@ -333,7 +528,7 @@ def main():
         "nStride"    : args.dn,
         "utPlt"      : args.ut,
         "domain"     : args.domain,
-        "doDiff"     : args.diff,
+        "projection" : args.proj,
         "doVerbose"  : args.verbose,
         "doVid"      : args.vid,
         "vidOut"     : args.vidOut,
@@ -341,13 +536,22 @@ def main():
         "noHash"     : args.nohash,
         "nCPU"       : args.ncpus,
         "nStart"     : args.ns,
+        "doRunOpt"   : args.runopt,
+        "pmax_p"     : args.pmax,
+        "pmin_p"     : args.pmin,
+        "pmax_e"     : args.pmax_e,
+        "pmin_e"     : args.pmin_e,
     }
     print(config)
+
+    varDict = {}
 
     fname = os.path.join(config['indir'],
                         config['id']+".raiju.h5")
     raiI = ru.RAIJUInfo(fname,useTAC=True)
     if (config['doVerbose']): raiI.printStepInfo()
+
+    genMomentNorms(raiI, config)
 
     # Determine plot time
     if config['utPlt'] != default_ut:
@@ -361,9 +565,21 @@ def main():
     if not config['noHash']:
         config['branch'] = kh5.GetBranch(fname)
         config['hash'] = kh5.GetHash(fname)
-    print("Plotting RAIJU step {} (t={}, UT={})".format(config['nPlt'],raiI.times[config['nPlt']], raiI.UTs[config['nPlt']]))
+    print("Plotting RAIJU step {} (t={}, UT={})".format(raiI.steps[config['nPlt']],raiI.times[config['nPlt']], raiI.UTs[config['nPlt']]))
 
-    makeSuperPlot(raiI, config)
+    varDict = {
+        "raiI": raiI
+    }
+
+    # See if we can add gamera data
+    gamType, f0 = gampp.CheckGamDataExists(config['indir'], config['id'])
+    config['doGam'] = gamType is not None
+    if config['doGam']:
+        print("Found GAMERA data")
+        varDict['gampp'] = msph.GamsphPipe(config['indir'], config['id'], doFast=True, doVerbose=False)
+
+
+    makeSuperPlot(varDict, config)
 
 
 if __name__ == "__main__":
