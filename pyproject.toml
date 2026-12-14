@@ -21,7 +21,7 @@ authors = [
 ]
 description = "Python software for CGS MAGE and other Kaiju models"
 readme = "README.md"
-requires-python = ">=3.9,<3.13"
+requires-python = ">=3.9,<3.15"
 keywords = ["CGS", "MAGE", "KAIJU"]
 license = {text = "BSD 3-Clause"}
 classifiers = [
