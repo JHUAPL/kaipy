@@ -36,7 +36,9 @@ def saveAlamData(f5name: str, alamData: aD.AlamData):
 
             gFlav.create_dataset('alami', data=spec.alami)
             gFlav['alami'].attrs['units'] = "eV * (Rp/nT)^(2/3)"
-            gFlav.attrs['Name'     ] = spec.params.name
+            name = spec.params.name
+            name_dtype = h5.string_dtype(encoding='ascii', length=len(name))
+            gFlav.attrs.create('Name', name, dtype=name_dtype)
             gFlav.attrs['N'        ] = spec.params.n
             gFlav.attrs['flav'     ] = spec.params.flav
             gFlav.attrs['numNuc_p' ] = spec.params.numNuc_p
