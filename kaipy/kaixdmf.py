@@ -253,7 +253,7 @@ def AddVectors(Grid, fname, vIds, cDims, vDims, Nd, nStp):
 			quit()
 		joinStr = "JOIN($0"
 		for n in range(1,Nd):
-			joinStr += f", #{n}"
+			joinStr += f" , ${n}"
 		joinStr += ")"
 		print(joinStr)
 		vAtt = et.SubElement(Grid, "Attribute")
