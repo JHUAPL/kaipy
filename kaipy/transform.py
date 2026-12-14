@@ -20,10 +20,53 @@ Functions:
         Convert from geocentric solar ecliptic to geocentric magnetospheric coordinates.
 """
 
+import os
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import datetime
 from spacepy.coordinates import Coords
 from spacepy.time import Ticktock
+from spacepy import ctrans
+
+NPROC = 2  # max worker processes for TransformCache (capped by available CPUs)
+
+def _build_matrices(dates):
+    """[GSE_GSM, GSM_SM] matrices per date, built exactly as spacepy's Coords.convert does."""
+    out = np.empty((len(dates), 2, 3, 3))
+    ticks = Ticktock(list(dates))
+    for i in range(len(dates)):
+        ct = ctrans.CTrans(ticks[i])
+        ct.calcCoreTransforms()
+        ct.calcMagTransforms()
+        ct.convert(np.zeros(3), 'GSE', 'GSM')  # composes and stores GSE_GSM
+        out[i] = ct['Transform']['GSE_GSM'], ct['Transform']['GSM_SM']
+    return out
+
+class TransformCache(object):
+    """Builds spacepy's per-time transforms (~10 ms each) once per timestamp and reuses them."""
+    def __init__(self):
+        self._mats = {}
+
+    def rotate(self, dates, key, x, y, z, inverse=False):
+        """Rotate (x,y,z) by the 'GSE_GSM' or 'GSM_SM' matrix at each date; returns 1-D arrays."""
+        dates = [dates] if isinstance(dates, datetime.datetime) else list(dates)
+        missing = list(dict.fromkeys(d for d in dates if d not in self._mats))
+        if missing:
+            nproc = min(NPROC, len(os.sched_getaffinity(0)), len(missing) // 100)
+            if nproc > 1:
+                chunks = [list(c) for c in np.array_split(np.array(missing, dtype=object), nproc * 4)]
+                with ProcessPoolExecutor(nproc, mp_context=multiprocessing.get_context('fork')) as ex:
+                    mats = np.concatenate(list(ex.map(_build_matrices, chunks)))
+            else:
+                mats = _build_matrices(missing)
+            self._mats.update(zip(missing, mats))
+        M = np.array([self._mats[d][0 if key == 'GSE_GSM' else 1] for d in dates])
+        if inverse:
+            M = M.transpose(0, 2, 1)
+        v = np.column_stack((np.atleast_1d(x), np.atleast_1d(y), np.atleast_1d(z)))
+        out = np.einsum('nij,nj->ni', M, v)
+        return out[:, 0], out[:, 1], out[:, 2]
 
 def SMtoGSM(x, y, z, ut):
     """
