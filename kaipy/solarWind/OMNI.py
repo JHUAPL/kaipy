@@ -1048,7 +1048,7 @@ class OMNIW(OMNI):
         dates = np.array(dates)
         
         # Create a boolean mask
-        mask = (dates > t0) & (dates < t1)
+        mask = (dates >= t0) & (dates <= t1)
 
         # Apply mask to all arrays
         dates_filtered = dates[mask]
@@ -1494,7 +1494,7 @@ class OMNIA(OMNIW):
         dates = np.array(dates)
         
         # Create a boolean mask
-        mask = (dates > t0) & (dates < t1)
+        mask = (dates >= t0) & (dates <= t1)
 
         # Apply mask to all arrays
         dates_filtered = dates[mask]

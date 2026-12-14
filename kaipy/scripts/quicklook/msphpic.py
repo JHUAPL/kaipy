@@ -16,6 +16,8 @@ Eric Winter (eric.winter@jhuapl.edu)
 import argparse
 import os
 
+import h5py
+
 # Import supplemental modules.
 import matplotlib as mpl
 import matplotlib.gridspec as gridspec
@@ -83,6 +85,28 @@ def findIM(indir: str, tag: str) -> str:
         return "RCM"
     else:
         return None
+
+def voltHasIonData(fname: str) -> bool:
+    """Check that a Volt file has the datasets the ionosphere panels need.
+
+    Older Volt files have no 'TubeShell/J11i' under their steps; for those the
+    ionosphere panels are drawn from the ReMIX file instead.
+
+    Args:
+        fname (str): Path to the Volt HDF5 file.
+
+    Returns:
+        bool: True if the first step holds 'TubeShell/J11i'.
+    """
+    try:
+        with h5py.File(fname, 'r') as f:
+            for k in f.keys():
+                if k.startswith('Step#'):
+                    return 'TubeShell' in f[k] and 'J11i' in f[k]['TubeShell']
+    except OSError:
+        pass
+    return False
+
 
 def addIMBox(Ax, bnds):
     """
@@ -493,6 +517,9 @@ def main():
     doMIX = os.path.exists(rmxChk)
     voltChk = os.path.join(fdir, "%s.volt.h5" % ftag)
     doVOLT = os.path.exists(voltChk)
+    if doVOLT and not voltHasIonData(voltChk):
+        # Older Volt layout: fall back to ReMIX for the ionosphere panels
+        doVOLT = False
     if debug:
         print("rmxChk = %s" % rmxChk)
         print("doMIX = %s" % doMIX)

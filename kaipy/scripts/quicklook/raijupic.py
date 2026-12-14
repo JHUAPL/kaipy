@@ -118,7 +118,7 @@ def create_command_line_parser():
         help="Domain to include (always includes active) (default: %(default)s)"
     )
     parser.add_argument(
-        '-proj', choices=projection_opts, default=default_projection,
+        '-proj', '-p', dest='proj', choices=projection_opts, default=default_projection,
         help="Projection to equator (default: %(default)s)"
     )
     parser.add_argument(

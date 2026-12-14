@@ -68,6 +68,8 @@ def create_command_line_parser():
         help='RunID of data (default: %(default)s)')
     parser.add_argument('-path',type=str,metavar='path',default=ptag,
         help='Path to directory containing REMIX files (default: %(default)s)')
+    parser.add_argument('--ncpus',type=int,metavar='ncpus',default=4,
+        help='Maximum number of worker processes, capped at the CPUs available (default: %(default)s)')
 
     return parser
 
@@ -140,7 +142,7 @@ def main():
     areaMixGrid = ion.calcFaceAreas(x, y) * ri * ri  # Area grid for integration
 
     # Use a process pool to parallelize the calculation over all time steps
-    with ProcessPoolExecutor(max_workers=allocated_cpu_count()) as executor:
+    with ProcessPoolExecutor(max_workers=max(1, min(args.ncpus, allocated_cpu_count()))) as executor:
         futures = []
         for Id in sorted(sIds):
             # Submit each time step for processing

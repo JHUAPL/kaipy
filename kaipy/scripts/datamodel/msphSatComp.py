@@ -103,6 +103,7 @@ def main():
 		scToDo = []
 		scToDo.append(scRequested)
 
+	failed = []
 	for scId in scToDo:
 		print('Getting spacecraft data for', scId)
 		status,data = scutils.getSatData(scIds[scId],
@@ -135,7 +136,11 @@ def main():
 				kv.trajPlot(plotname,scId,data,toRe)
 			except Exception as e:
 				print(f'{scId}: FAILED, skipping ({type(e).__name__}: {e})')
-			
+				failed.append(scId)
+
+	if failed:
+		print('Comparison failed for:', ', '.join(failed))
+		sys.exit(1)
 
 if __name__ == '__main__':
 	main()
