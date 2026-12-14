@@ -8,3 +8,19 @@ kaipy.remix.remix module
    :members:
    :undoc-members:
    :show-inheritance:
+
+kaipy.remix.dk module
+------------------------------------------------
+
+.. automodule:: kaipy.remix.dk
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+kaipy.remix.volt module
+------------------------------------------------
+
+.. automodule:: kaipy.remix.volt
+   :members:
+   :undoc-members:
+   :show-inheritance:

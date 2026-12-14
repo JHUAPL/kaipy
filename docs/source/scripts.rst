@@ -9,11 +9,23 @@ The quicklook directory has scripts that are used to quickly look at the data. T
 .. .. autoprogram:: dbpic:create_command_line_parser()
      :prog: dbpic.py
 
+.. autoprogram:: compare_runs:create_command_line_parser()
+     :prog: compare_runs
+
 .. autoprogram:: dbVid:create_command_line_parser()
      :prog: dbVid
 
+.. autoprogram:: dstcomp:create_command_line_parser()
+     :prog: dstcomp
+
 .. autoprogram:: dstpic:create_command_line_parser()
      :prog: dstpic
+
+.. autoprogram:: dynpic:create_command_line_parser()
+     :prog: dynpic
+
+.. autoprogram:: dynTimeSeries:create_command_line_parser()
+     :prog: dynTimeSeries
 
 .. autoprogram:: gamerrpic:create_command_line_parser()
      :prog: gamerrpic
@@ -53,6 +65,9 @@ The quicklook directory has scripts that are used to quickly look at the data. T
 
 .. autoprogram:: vizTrj:create_command_line_parser()
      :prog: vizTrj
+
+.. autoprogram:: voltpic:create_command_line_parser()
+     :prog: voltpic
 
 Preprocessing
 ------------------------------------------------
@@ -109,6 +124,9 @@ The postprocessing directory has scripts that are used to process MAGE simulatio
 
 .. autoprogram:: genXLine:create_command_line_parser()
      :prog: genXLine
+
+.. autoprogram:: gic_proxy:create_command_line_parser()
+     :prog: gic_proxy
 
 .. autoprogram:: numSteps:create_command_line_parser()
      :prog: numSteps
