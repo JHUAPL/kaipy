@@ -171,6 +171,9 @@ def main():
 	cbM = kv.genCB(AxC2,kv.genNorm(remix.facMax),"FAC",cM=remix.facCM,Ntk=4)
 	AxC2.xaxis.set_ticks_position('top')
 
+	#Per-frame axes added on top of AxL/AxR (RCM inset, ion boxes)
+	frameAxs = []
+
 	#Loop over sub-range
 	for i in range(i0,i1):
 		#Convert time (in seconds) to Step #
@@ -180,6 +183,11 @@ def main():
 
 		AxL.clear()
 		AxR.clear()
+		#clear() does not remove the previous frame's inset/ion axes, so they
+		#would pile up (and leak memory) on this reused figure
+		for ax in frameAxs:
+			ax.remove()
+		frameAxs = []
 
 		Bz = mviz.PlotEqB(gsph,nStp,xyBds,AxL,AxC1,doBz=doBz)
 
@@ -195,6 +203,7 @@ def main():
 		#Add inset RCM plot
 		if (doRCM and (not args.norcm)):
 			AxRCM = inset_axes(AxL,width="30%",height="30%",loc=3)
+			frameAxs.append(AxRCM)
 			rcmpp.RCMInset(AxRCM,rcmdata,nStp,mviz.vP)
 			AxRCM.contour(kv.reWrap(gsph.xxc),kv.reWrap(gsph.yyc),kv.reWrap(Bz),[0.0],colors=mviz.bz0Col,linewidths=mviz.cLW)
 			rcmpp.AddRCMBox(AxL)
@@ -202,7 +211,7 @@ def main():
 		if (doMIX and (not args.noion)):
 			ion = remix.remix(rmxChk,nStp)
 			gsph.AddCPCP(nStp,AxR,xy=[0.610,0.925])
-			mviz.AddIonBoxes(gs[0,3:],ion)		
+			frameAxs.extend(mviz.AddIonBoxes(gs[0,3:],ion))
 
 		#Add MPI decomp
 		if (doMPI):

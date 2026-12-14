@@ -45,7 +45,6 @@ class H5Info(object):
 		self.times = getTs(self.fname, self.steps, "time", useTAC=useTAC, useBars=useBars)
 		self.MJDs  = getTs(self.fname, self.steps, "MJD" , useTAC=useTAC, useBars=useBars)
 
-		f5 = h5py.File(h5fname)
 		if noSubsec:
 			ut_arr = np.zeros(self.Nt, dtype=datetime.datetime)
 			for i,mjd in enumerate(self.MJDs):
@@ -57,8 +56,6 @@ class H5Info(object):
 			ut_arr = np.array(ktools.MJD2UT(self.MJDs))
 
 		self.UTs = ut_arr
-
-		f5.close()
 
 	def printStepInfo(self) -> None:
 		"""

@@ -123,12 +123,10 @@ def plotDstTS(raiI: ru.RAIJUInfo, rmax=6, mrI: kh5.H5Info = None):
 
     doMR = isinstance(mrI, kh5.H5Info)
 
-    rai5 = h5.File(raiI.fname, 'r')
     dps_rai_ts     = np.zeros(raiI.Nt)
     dps_rai_ts_ele = np.zeros(raiI.Nt)
 
-    if doMR: 
-        mr5 = h5.File(mrI.fname)
+    if doMR:
         t0 = raiI.times[0]
         t1 = raiI.times[-1]
         i0 = np.abs(mrI.times - t0).argmin()
@@ -137,19 +135,21 @@ def plotDstTS(raiI: ru.RAIJUInfo, rmax=6, mrI: kh5.H5Info = None):
         dps_mr_ts     = np.zeros(Nt_mr)
         dps_mr_ts_ele = np.zeros(Nt_mr)
 
-    for t in tqdm(range(raiI.Nt), desc="Calculating RAIJU DPS-Dst"):
-        _, _, dst_tot, dst_ele = DPSDst_raiju(raiI, rai5[raiI.stepStrs[t]], rmax=rmax)
-        dps_rai_ts[t]     = np.sum(dst_tot)
-        dps_rai_ts_ele[t] = np.sum(dst_ele)
+    with h5.File(raiI.fname, 'r') as rai5:
+        for t in tqdm(range(raiI.Nt), desc="Calculating RAIJU DPS-Dst"):
+            _, _, dst_tot, dst_ele = DPSDst_raiju(raiI, rai5[raiI.stepStrs[t]], rmax=rmax)
+            dps_rai_ts[t]     = np.sum(dst_tot)
+            dps_rai_ts_ele[t] = np.sum(dst_ele)
     dps_rai_noEle = dps_rai_ts - dps_rai_ts_ele
 
 
     if doMR:
-        br, areaCC = calcMRIonoVars(mr5[mrI.stepStrs[0]])
-        for t in tqdm(range(Nt_mr), desc="Calculating MHDRCM DPS-Dst"):
-            _, _, dst_tot, dst_ele = DPSDst_mhdrcm(mrI, mr5[mrI.stepStrs[i0+t]], rmax=rmax, br=br, areaCC=areaCC)
-            dps_mr_ts[t]     = np.sum(dst_tot)
-            dps_mr_ts_ele[t] = np.sum(dst_ele)
+        with h5.File(mrI.fname) as mr5:
+            br, areaCC = calcMRIonoVars(mr5[mrI.stepStrs[0]])
+            for t in tqdm(range(Nt_mr), desc="Calculating MHDRCM DPS-Dst"):
+                _, _, dst_tot, dst_ele = DPSDst_mhdrcm(mrI, mr5[mrI.stepStrs[i0+t]], rmax=rmax, br=br, areaCC=areaCC)
+                dps_mr_ts[t]     = np.sum(dst_tot)
+                dps_mr_ts_ele[t] = np.sum(dst_ele)
         dps_mr_noEle = dps_mr_ts - dps_mr_ts_ele
 
     print("Plotting")

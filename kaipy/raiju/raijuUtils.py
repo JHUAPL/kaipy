@@ -234,7 +234,7 @@ def getVar(grp: h5.File | h5.Group, varName: str, mask:bool=None, broadcast_dims
             for d in broadcast_dims:
                 mask = np.expand_dims(mask, axis=d)
             mask = np.broadcast_to(mask, var.shape)
-        var = np.ma.masked_where(mask, var)
+        var = np.ma.masked_where(mask, var, copy=False)
     return var
     
 
@@ -307,11 +307,14 @@ def getMask(s5: h5.Group, dom="INACTIVE"):
     raise ValueError(f"Unknown mask domain '{dom}'. Expected one of {list(domain) + list(topo)}")
 
 
-def getMask_cornerByCellCondition(s5: h5.Group, condition: np.ndarray):
+def getMask_cornerByCellCondition(condition):
     """
-    Given the provided cell-centered boolean array, return a corner-centered mask where any corners touching a masked center are also masked
+    condition: cell-centered boolean array (shape Ni,Nj) marking which
+        cells are "good". The corner grid is one bigger in each direction
+        (Ni+1,Nj+1); its shape is derived from `condition`'s own shape
+        instead of a redundant disk read of the grid.
     """
-    Ni, Nj = getVar(s5.file,'X').shape
+    Ni, Nj = condition.shape[0] + 1, condition.shape[1] + 1
     is_active = condition
     # True = good point while we do our operations, convert to true np.mask meaning on return
     mask_corner = np.full((Ni,Nj),False)

@@ -1,9 +1,5 @@
 
-# Standard modules
-import sys
-
 # Third-party modules
-import h5py
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 import numpy as np
@@ -12,6 +8,9 @@ import cmasher as cmr
 
 # Kaipy modules
 from kaipy.kdefs import RionE, REarth
+from kaipy.remix._gridutils import _grid_to_spherical
+from kaipy.remix._lazydata import LazyStepData
+from kaipy.remix._ionoreader import IonoReader, GRID_KEYS, upward_fac, EnergyFlux, joule_mW
 
 Ri      = RionE          # radius of ionosphere in 1000km
 Re      = REarth*1.e-6   # radius of Earth in 1000km
@@ -23,8 +22,79 @@ facCM = cm.RdBu_r
 flxCM = cm.inferno
 eflxCM = plt.get_cmap('cmr.seaweed')
 
-class remix:
+
+def _floor_energy(energy, hemisphere):
+	"""Copy with zero/NaN average energies set to 1e-20 (so flux = eflux/energy is defined)."""
+	energy = energy.copy()
+	energy[energy == 0] = 1.e-20
+	energy[np.isnan(energy)] = 1.e-20
+	return energy
+
+
+def _per_m3_to_per_cc(density, hemisphere):
+	"""Density /m^3 -> /cc."""
+	return density * 1.0e-6
+
+
+class _FluxFromEnergyFlux:
 	"""
+	`func` for number flux [1/cm2/s] from energy flux [erg/cm2/s] and the
+	(floored, see _floor_energy) average energy [keV]; zero where the energy
+	was floored. (A class rather than a closure so readers stay picklable.)
+	"""
+
+	def __init__(self, eflux, energy):
+		self.eflux = eflux
+		self.energy = energy
+
+	def __call__(self, r):
+		flux = r[self.eflux] / r[self.energy] / (1.6e-9)
+		flux[r[self.energy] == 1.e-20] = 0.
+		return flux
+
+
+class LazyIonData(LazyStepData):
+	r"""
+	Lazily-loading, read-only mapping over the REMIX ionosphere Step data.
+	See kaipy.remix._lazydata.LazyStepData for the shared lazy-read/cache/
+	preload behavior.
+
+	Grid coordinates ('X', 'Y', 'R', 'THETA') are read once at construction
+	time since they are small and used throughout the remix class ('R'/
+	'THETA' are derived from 'X'/'Y', not stored in the file). Every other
+	dataset in the requested Step group (e.g. 'Pedersen conductance NORTH')
+	is read from the HDF5 file only the first time it is accessed via
+	__getitem__ (e.g. ion['Pedersen conductance NORTH']), then cached in
+	memory for the lifetime of this object.
+
+	Args:
+		h5file (str): The path to the REMIX file in HDF5 format.
+		step (int): The step number of the data to be loaded.
+	"""
+
+	_root_keys = frozenset({'X', 'Y'})
+
+	def _discover(self, f):
+		x = f['X'][:]
+		y = f['Y'][:]
+		r, theta = _grid_to_spherical(x, y)
+		self._store('X', x)
+		self._store('Y', y)
+		self._store('R', r)
+		self._store('THETA', theta)
+
+	def clear_cache(self, keep=None):
+		"""
+		Drop cached Step datasets to free memory, keeping the grid
+		coordinates ('X', 'Y', 'R', 'THETA') since they are cheap and used
+		throughout the remix class. Subsequent access to a cleared key
+		transparently re-reads it from disk.
+		"""
+		super().clear_cache(keep=keep if keep is not None else ('X', 'Y', 'R', 'THETA'))
+
+
+class remix(IonoReader):
+	r"""
 	A class for handling and manipulating ion data in the REMIX format.
 
 	Args:
@@ -32,16 +102,17 @@ class remix:
 		step (int): The step number of the data to be loaded.
 
 	Attributes:
-		ion (dict): A dictionary containing the ion data and coordinates.
+		ion (LazyIonData): A lazily-loading, dict-like mapping of ion data and
+			grid coordinates. Grid coordinates ('X', 'Y', 'R', 'THETA') are read
+			at construction time; every other Step dataset (e.g. 'Pedersen
+			conductance NORTH') is read from disk only the first time it is
+			accessed, then cached in memory.
 		Initialized (bool): Indicates whether the object has been initialized.
 
 	Methods:
 		__init__(self, h5file, step)
 			Initializes the remix object and loads the ion data.
 
-		get_data(self, h5file, step)
-			Loads the ion data from the REMIX file.
-	
 		init_vars(self, hemisphere)
 			Initializes the variables based on the specified hemisphere.
 	
@@ -79,6 +150,21 @@ class remix:
 		This class assumes that the REMIX file is in a specific format and follows certain naming conventions for the variables.
 	"""
 
+	_LAZY = LazyIonData
+	_REQUIRE_INIT = False
+
+	# Variables populated by init_vars for each `sliced` choice
+	_POT_VARS = ['potential', 'current', 'sigmap', 'sigmah', 'energy', 'flux', 'eflux']
+	_ALL_VARS = ['beta', 'deltae', 'amtype', 'gtype', 'npsp',
+				 'Menergy', 'Mflux', 'Meflux', 'Denergy', 'Deflux', 'Dflux',
+				 'Penergy', 'Peflux', 'Pflux']
+	_PRECIP_VARS = ['Benergy', 'Bflux', 'Beflux', 'Cenergy', 'Cflux', 'Ceflux', 'Cusp', 'Spar']
+	_SLICES = {
+		'pot': _POT_VARS,
+		'all': _POT_VARS + _ALL_VARS + _PRECIP_VARS,
+		'precip': _PRECIP_VARS,
+	}
+
 	def __init__(self, h5file, step):
 		"""
 		Initialize the Remix object.
@@ -88,160 +174,106 @@ class remix:
 			step (int): The step number.
 
 		Attributes:
-			ion (object): The ion object to store data and coordinates.
-			Initialized (bool): Flag indicating if the object has been initialized.
-			variables (dict): Dictionary defining the data limits for different variables.
+			ion (LazyIonData): The lazily-loading ion object to store data and coordinates.
+			Initialized (bool): Flag indicating if a hemisphere has been selected.
+			variables (dict): The variable registry: data limits for plotting,
+				where each variable comes from, and (for the selected
+				hemisphere) its data.
 		"""
-		# create the ion object to store data and coordinates
-		self.ion = self.get_data(h5file, step)
-		self.Initialized = False
+		# Step datasets (e.g. 'Pedersen conductance NORTH') are read from
+		# h5file lazily, on first access, instead of eagerly loading every
+		# variable up front. Which ones init_vars reads is controlled by its
+		# 'sliced' argument.
+		super().__init__(h5file, step)
+		# Slice of the last init_vars call (restored by dB)
+		self._sliced = None
 
-		# define default data limits for plotting
-		self.variables = {
-			'potential': {'min': -100, 'max': 100},
-			'current': {'min': -facMax, 'max': facMax},
-			'sigmap': {'min': 1, 'max': 20},
-			'sigmah': {'min': 2, 'max': 40},
-			'energy': {'min': 0, 'max': 20},
-			'flux': {'min': 0, 'max': 1.e9},
-			'eflux': {'min': 0, 'max': 10.},
-			'efield': {'min': -1, 'max': 1},
-			'joule': {'min': 0, 'max': 10},
-			'jhall': {'min': -2, 'max': 2},
-			'gtype': {'min': 0, 'max': 1},
-			'npsp': {'min': 0, 'max': 1.e3},
-			'Menergy': {'min': 0, 'max': 20},
-			'Mflux': {'min': 0, 'max': 1.e10},
-			'Meflux': {'min': 0, 'max': 10.},
-			'Denergy': {'min': 0, 'max': 20},
-			'Dflux': {'min': 0, 'max': 1.e10},
-			'Deflux': {'min': 0, 'max': 10.},
-			'Penergy': {'min': 0, 'max': 240},
-			'Pflux': {'min': 0, 'max': 1.e7},
-			'Peflux': {'min': 0, 'max': 1.},
-			'beta': {'min':0.0, 'max':0.5},
-			'deltae': {'min':0, 'max':20},
-			'amtype': {'min':0, 'max':3}
+	def _default_variables(self):
+		# A method (not a class attribute) so 'current' picks up the module's
+		# facMax at construction time, as before.
+		def eflux(energy, flux):
+			# energy flux in erg/cm2/s, to conform to Newell++, doi:10.1029/2009JA014326, 2009
+			return dict(func=EnergyFlux(energy, flux), depends=(energy, flux))
+
+		def flux_from_eflux(eflux_name, energy):
+			return dict(func=_FluxFromEnergyFlux(eflux_name, energy), depends=(eflux_name, energy))
+
+		return {
+			'potential': dict(source='Potential', vmin=-100, vmax=100),
+			# note, converting north to common convention (upward=positive)
+			'current': dict(source='Field-aligned current', transform=upward_fac, vmin=-facMax, vmax=facMax),
+			'sigmap': dict(source='Pedersen conductance', vmin=1, vmax=20),
+			'sigmah': dict(source='Hall conductance', vmin=2, vmax=40),
+			'energy': dict(source='Average energy', vmin=0, vmax=20),
+			'flux': dict(source='Number flux', vmin=0, vmax=1.e9),
+			'eflux': dict(eflux('energy', 'flux'), vmin=0, vmax=10.),
+			'efield': dict(vmin=-1, vmax=1),
+			'joule': dict(func=joule_mW, depends=('potential', 'sigmap'), vmin=0, vmax=10),  # mW/m^2
+			'jhall': dict(vmin=-2, vmax=2),
+			'gtype': dict(source='RCM grid type', vmin=0, vmax=1),
+			'npsp': dict(source='RCM plasmasphere density', transform=_per_m3_to_per_cc, vmin=0, vmax=1.e3),  # /m^3 -> /cc
+			'Menergy': dict(source='Zhang average energy', vmin=0, vmax=20),
+			'Mflux': dict(source='Zhang number flux', vmin=0, vmax=1.e10),
+			'Meflux': dict(eflux('Menergy', 'Mflux'), vmin=0, vmax=10.),
+			'Denergy': dict(source='IM average energy', transform=_floor_energy, vmin=0, vmax=20),
+			'Dflux': dict(flux_from_eflux('Deflux', 'Denergy'), vmin=0, vmax=1.e10),
+			'Deflux': dict(source='IM Energy flux', vmin=0, vmax=10.),
+			'Penergy': dict(source='IM average energy proton', transform=_floor_energy, vmin=0, vmax=240),
+			'Pflux': dict(flux_from_eflux('Peflux', 'Penergy'), vmin=0, vmax=1.e7),
+			'Peflux': dict(source='IM Energy flux proton', vmin=0, vmax=1.),
+			'beta': dict(source='RCM beta', vmin=0.0, vmax=0.5),
+			'deltae': dict(source='Mono potential drop', vmin=0, vmax=20),
+			'amtype': dict(source='Auroral model type', vmin=0, vmax=3),
+			'Benergy': dict(source='BBE average energy', vmin=0, vmax=1),
+			'Bflux': dict(source='BBE number flux', vmin=0, vmax=1.e10),
+			'Beflux': dict(eflux('Benergy', 'Bflux'), vmin=0, vmax=5.),
+			'Cenergy': dict(source='CUSP average energy', vmin=0, vmax=2),
+			'Cflux': dict(source='CUSP number flux', vmin=0, vmax=1.e10),
+			'Ceflux': dict(eflux('Cenergy', 'Cflux'), vmin=0, vmax=5.),
+			'Cusp': dict(source='CUSP mask', vmin=0, vmax=1),
+			'Spar': dict(source='HL Field-aligned Poynting flux', vmin=-2.0, vmax=2.0),
 		}
 
-	def get_data(self, h5file, step):
+	# Datasets are stored per hemisphere as '<source> NORTH'/'<source> SOUTH'
+	def _file_key(self, source, hemisphere):
+		return '%s %s' % (source, hemisphere)
+
+	def _raw_names(self):
+		return {k.rsplit(' ', 1)[0] for k in self.ion.dataset_names() if k.endswith((' NORTH', ' SOUTH'))}
+
+	def _read_source(self, source, hemisphere):
+		data = self.ion[self._file_key(source, hemisphere)]
+		# southern data is mirrored so it is viewed from above like the north
+		return data if hemisphere == 'NORTH' else data[:, ::-1]
+
+	def _grid_for(self, hemisphere):
+		# one (corner) grid shared by both hemispheres
+		return {k: self.ion[k] for k in GRID_KEYS}
+
+	def init_vars(self, hemisphere, sliced='all'):
 		"""
-		Retrieve data from an HDF5 file for a given step.
-
-		Parameters:
-			h5file (str): The path to the HDF5 file.
-			step (int): The step number.
-
-		Returns:
-			dict: A dictionary containing the retrieved data.
-				- 'X': The X values.
-				- 'Y': The Y values.
-				- Additional keys for each dataset in the specified step.
-				- 'R': The spherical coordinates (radius).
-				- 'THETA': The spherical coordinates (theta).
-		"""
-		ion = {}
-
-		with h5py.File(h5file, 'r') as f:
-			ion['X'] = f['X'][:]
-			ion['Y'] = f['Y'][:]
-			for h in f['Step#%d' % step].keys():
-				ion[h] = f['Step#%d' % step][h][:]
-
-		# Get spherical coords
-		ion['R'], ion['THETA'] = self.get_spherical(ion['X'], ion['Y'])
-
-		return ion
-
-
-	# TODO: check for variable names passed to plot
-	def init_vars(self, hemisphere):
-		"""
-		Initialize the variables based on the given hemisphere.
+		Select a hemisphere and read its variables in one file open.
 
 		Args:
 			hemisphere (str): The hemisphere ('north' or 'south').
+			sliced (str): Which group of variables to read now: 'pot'
+				(potential, FAC, conductances, energy/number flux), 'precip'
+				(BBE/cusp precipitation, Poynting flux) or 'all' (both, plus
+				the RCM/IM fields). Variables whose dataset is not in the file
+				are skipped. Anything not read here is still available on
+				first access (r['name'], plot), read from disk at that point.
 
 		Returns:
 			None
-
 		"""
-		h = hemisphere.upper() # for shortness
-
-		# Initialize variables based on the hemisphere
-		if (h == 'NORTH'):
-			# Initialize variables for the 'north' hemisphere
-			self.variables['potential']['data'] = self.ion['Potential ' + h]
-			self.variables['current']['data'] = -self.ion['Field-aligned current ' + h]  # note, converting to common convention (upward=positive)
-			self.variables['sigmap']['data'] = self.ion['Pedersen conductance ' + h]
-			self.variables['sigmah']['data'] = self.ion['Hall conductance ' + h]
-			self.variables['energy']['data'] = self.ion['Average energy ' + h]
-			self.variables['flux']['data'] = self.ion['Number flux ' + h]
-			self.variables['beta']['data'] = self.ion['RCM beta '+h]
-			self.variables['deltae']['data'] = self.ion['Mono potential drop '+h]
-			self.variables['amtype']['data'] = self.ion['Auroral model type '+h]
-			if 'RCM grid type ' + h in self.ion.keys():
-				self.variables['gtype']['data'] = self.ion['RCM grid type ' + h]
-			if 'RCM plasmasphere density ' + h in self.ion.keys():
-				self.variables['npsp']['data'] = self.ion['RCM plasmasphere density ' + h] * 1.0e-6  # /m^3 -> /cc.
-			if 'Zhang average energy ' + h in self.ion.keys():
-				self.variables['Menergy']['data'] = self.ion['Zhang average energy ' + h]
-				self.variables['Mflux']['data'] = self.ion['Zhang number flux ' + h]
-				self.variables['Meflux']['data'] = self.variables['Menergy']['data'] * self.variables['Mflux']['data'] * 1.6e-9
-			if 'IM average energy ' + h in self.ion.keys():
-				self.variables['Denergy']['data'] = self.ion['IM average energy ' + h]
-				self.variables['Deflux']['data'] = self.ion['IM Energy flux ' + h]
-				self.variables['Denergy']['data'][self.variables['Denergy']['data'] == 0] = 1.e-20
-				self.variables['Denergy']['data'][np.isnan(self.variables['Denergy']['data'])] = 1.e-20
-				self.variables['Dflux']['data'] = self.variables['Deflux']['data'] / self.variables['Denergy']['data'] / (1.6e-9)
-				self.variables['Dflux']['data'][self.variables['Denergy']['data'] == 1.e-20] = 0.
-			if 'IM average energy proton ' + h in self.ion.keys():
-				self.variables['Penergy']['data'] = self.ion['IM average energy proton ' + h]
-				self.variables['Peflux']['data'] = self.ion['IM Energy flux proton ' + h]
-				self.variables['Penergy']['data'][self.variables['Penergy']['data'] == 0] = 1.e-20
-				self.variables['Penergy']['data'][np.isnan(self.variables['Penergy']['data'])] = 1.e-20
-				self.variables['Pflux']['data'] = self.variables['Peflux']['data'] / self.variables['Penergy']['data'] / (1.6e-9)
-				self.variables['Pflux']['data'][self.variables['Penergy']['data'] == 1.e-20] = 0.
-		else:
-			# Initialize variables for the 'south' hemisphere
-			self.variables['potential']['data'] = self.ion['Potential ' + h][:, ::-1]
-			self.variables['current']['data'] = self.ion['Field-aligned current ' + h][:, ::-1]
-			self.variables['sigmap']['data'] = self.ion['Pedersen conductance ' + h][:, ::-1]
-			self.variables['sigmah']['data'] = self.ion['Hall conductance ' + h][:, ::-1]
-			self.variables['energy']['data'] = self.ion['Average energy ' + h][:, ::-1]
-			self.variables['flux']['data'] = self.ion['Number flux ' + h][:, ::-1]
-			self.variables['beta']['data'] = self.ion['RCM beta '+h][:, ::-1]
-			self.variables['deltae']['data'] = self.ion['Mono potential drop '+h][:, ::-1]
-			self.variables['amtype']['data'] = self.ion['Auroral model type '+h][:, ::-1]
-			if 'RCM grid type ' + h in self.ion.keys():
-				self.variables['gtype']['data'] = self.ion['RCM grid type ' + h][:, ::-1]
-			if 'RCM plasmasphere density ' + h in self.ion.keys():
-				self.variables['npsp']['data'] = self.ion['RCM plasmasphere density ' + h][:, ::-1] * 1.0e-6  # /m^3 -> /cc.
-			if 'Zhang average energy ' + h in self.ion.keys():
-				self.variables['Menergy']['data'] = self.ion['Zhang average energy ' + h][:, ::-1]
-				self.variables['Mflux']['data'] = self.ion['Zhang number flux ' + h][:, ::-1]
-				self.variables['Meflux']['data'] = self.variables['Menergy']['data'] * self.variables['Mflux']['data'] * 1.6e-9
-			if 'IM average energy ' + h in self.ion.keys():
-				self.variables['Denergy']['data'] = self.ion['IM average energy ' + h][:, ::-1]
-				self.variables['Deflux']['data'] = self.ion['IM Energy flux ' + h][:, ::-1]
-				self.variables['Denergy']['data'][self.variables['Denergy']['data'] == 0] = 1.e-20
-				self.variables['Denergy']['data'][np.isnan(self.variables['Denergy']['data'])] = 1.e-20
-				self.variables['Dflux']['data'] = self.variables['Deflux']['data'] / self.variables['Denergy']['data'] / (1.6e-9)
-				self.variables['Dflux']['data'][self.variables['Denergy']['data'] == 1.e-20] = 0.
-			if 'IM average energy proton ' + h in self.ion.keys():
-				self.variables['Penergy']['data'] = self.ion['IM average energy proton ' + h][:, ::-1]
-				self.variables['Peflux']['data'] = self.ion['IM Energy flux proton ' + h][:, ::-1]
-				self.variables['Penergy']['data'][self.variables['Penergy']['data'] == 0] = 1.e-20
-				self.variables['Penergy']['data'][np.isnan(self.variables['Penergy']['data'])] = 1.e-20
-				self.variables['Pflux']['data'] = self.variables['Peflux']['data'] / self.variables['Penergy']['data'] / (1.6e-9)
-				self.variables['Pflux']['data'][self.variables['Penergy']['data'] == 1.e-20] = 0.
-
-		# convert energy flux to erg/cm2/s to conform to Newell++, doi:10.1029/2009JA014326, 2009
-		self.variables['eflux']['data'] = self.variables['energy']['data'] * self.variables['flux']['data'] * 1.6e-9
-		# Mask out Eavg where EnFlux<0.1
-		# self.variables['energy']['data'][self.variables['sigmap']['data']<=2.5]=0.0
-		self.Initialized = True
-	
+		h = hemisphere.upper()
+		names = self._SLICES.get(sliced, ())
+		self.load(names, hemisphere=h)
+		self.set_hemisphere(h)
+		for name in names:
+			if self._has_data(name):
+				self._ensure(name)
+		self._sliced = sliced
 
 	def get_spherical(self, x, y):
 		"""
@@ -255,17 +287,7 @@ class remix:
 			r (ndarray): Array of radial distances.
 			theta (ndarray): Array of azimuthal angles in radians.
 		"""
-		# note, because of how the grid is set up in the h5 file,
-		# the code below produces the first theta that's just shy of 2pi.
-		# this is because the original grid is staggered at half-cells from data.
-		# empirically, this is OK for pcolormesh plots under remix.plot.
-		# but I still fix it manually.
-		theta = np.arctan2(y, x)
-		theta[theta < 0] = theta[theta < 0] + 2 * np.pi
-		theta[:, 0] -= 2 * np.pi  # fixing the first theta point to just below 0
-		r = np.sqrt(x ** 2 + y ** 2)
-
-		return r, theta
+		return _grid_to_spherical(x, y)
 	
 
 	def distance(self, p0, p1):
@@ -297,23 +319,18 @@ class remix:
 			>>> calcFaceAreas(numpy.array([[0., 1.], [1., 0.]]), numpy.array([[0., 1.], [1., 0.]]))
 			array([[2.]])
 		"""
-		(nLonP1, nLatP1) = x.shape
-		(nLon, nLat) = (nLonP1 - 1, nLatP1 - 1)
 		z = np.sqrt(1.0 - x ** 2 - y ** 2)
+		p = np.stack((x, y, z))  # corner positions, shape (3, nLonP1, nLatP1)
 
-		area = np.zeros((nLon, nLat))
+		def dist(a, b):
+			return np.sqrt(((a - b) ** 2).sum(axis=0))
 
-		#TODO: I hate explicit loops in python, this should be vectorized
-		for i in range(nLon):
-			for j in range(nLat):
-				left = self.distance((x[i, j], y[i, j], z[i, j]), (x[i, j + 1], y[i, j + 1], z[i, j + 1]))
-				right = self.distance((x[i + 1, j], y[i + 1, j], z[i + 1, j]), (x[i + 1, j + 1], y[i + 1, j + 1], z[i + 1, j + 1]))
-				top = self.distance((x[i, j + 1], y[i, j + 1], z[i, j + 1]), (x[i + 1, j + 1], y[i + 1, j + 1], z[i + 1, j + 1]))
-				bot = self.distance((x[i, j], y[i, j], z[i, j]), (x[i + 1, j], y[i + 1, j], z[i + 1, j]))
+		left  = dist(p[:, :-1, :-1], p[:, :-1, 1:])
+		right = dist(p[:, 1:, :-1], p[:, 1:, 1:])
+		top   = dist(p[:, :-1, 1:], p[:, 1:, 1:])
+		bot   = dist(p[:, :-1, :-1], p[:, 1:, :-1])
 
-				area[i, j] = 0.5 * (left + right) * 0.5 * (top + bot)
-
-		return area
+		return 0.5 * (left + right) * 0.5 * (top + bot)
 
 
 	# TODO: define and consolidate allowed variable names
@@ -356,7 +373,7 @@ class remix:
 			# otherwise, contours mess up
 			tc = np.hstack([tc,2.*np.pi+tc[:,[0]]])
 			rc = np.hstack([rc,rc[:,[0]]])
-			tmp=self.variables['potential']['data']
+			tmp=self['potential']
 			lower = self.variables['potential']['min']
 			upper = self.variables['potential']['max']
 			tmp = np.hstack([tmp,tmp[:,[0]]])
@@ -407,7 +424,7 @@ class remix:
 			# otherwise, contours mess up
 			tc = np.hstack([tc, 2. * np.pi + tc[:, [0]]])
 			rc = np.hstack([rc, rc[:, [0]]])
-			tmp = self.variables[con_name]['data']
+			tmp = self[con_name]
 			tmp = np.hstack([tmp, tmp[:, [0]]])
 
 			# similar trick to make contours go through the pole
@@ -434,7 +451,8 @@ class remix:
 				ax.clabel(contour, inline=False, fontsize=8, fmt=lambda val: f"GIMAG={val:.2f}", colors=cl_con, use_clabeltext=True)
 
 		if not self.Initialized:
-			sys.exit("Variables should be initialized for the specific hemisphere (call init_var) prior to plotting.")
+			raise RuntimeError("Variables should be initialized for the specific hemisphere (call init_vars) prior to plotting.")
+		self._ensure(varname)
 
 		# Aliases to keep things short
 		x = self.ion['X']
@@ -468,33 +486,59 @@ class remix:
 					'Deflux'     : r'Diffuse Energy flux [erg/cm$^2$s]',
 					'Penergy'    : r'Diffuse Proton Energy [keV]',
 					'Pflux'      : r'Diffuse Proton Flux [1/cm$^2$s]',
-					'Peflux'     : r'Diffuse Proton Energy flux [erg/cm$^2$s]'
+					'Peflux'     : r'Diffuse Proton Energy flux [erg/cm$^2$s]',
+					'npsp'      : r'Plasmaspheric density [1/cc]',
+					'Benergy'    : r'BBE Energy [keV]',
+					'Bflux'      : r'BBE Flux [1/cm$^2$s]',
+					'Beflux'     : r'BBE Energy flux [erg/cm$^2$s]',
+					'Cenergy'    : r'CUSP Energy [keV]',
+					'Cflux'      : r'CUSP Flux [1/cm$^2$s]',
+					'Ceflux'     : r'CUSP Energy flux [erg/cm$^2$s]',
+					'Cusp'       : r'CUSP region',
+					'Spar'       : r'Parallel Poynting flux [mW/m$^2$]'
 					}
 		cblabels.update(addlabels)  # a way to add cb labels directly through function arguments (e.g., for new variables)
 
+		# Variables without a label above (e.g. any other dataset in the file)
+		# get their label/colormap/limits/format from plot_style
+		known = varname in cblabels
+		if not known:
+			cblabels[varname], cmap_auto, lower_auto, upper_auto, format_auto = self.plot_style(varname)
+
 		# if limits are given use them, if not use the variables min/max values
-		if ('min' in self.variables[varname]):
+		if not known:
+			lower, upper = lower_auto, upper_auto
+		elif ('min' in self.variables[varname]):
 			lower = self.variables[varname]['min']
 		else:
 			lower = self.variables[varname]['data'].min()
 
-		if ('max' in self.variables[varname]):
+		if not known:
+			pass
+		elif ('max' in self.variables[varname]):
 			upper = self.variables[varname]['max']
 		else:
 			upper = self.variables[varname]['data'].max()
 
 		# define number format string for min/max labels
-		if varname not in ['flux','Dflux','Mflux','Pflux']:
+		if varname not in ['flux','Dflux','Mflux','Pflux','Bflux','Cflux']:
 			if varname == 'jped':
 				format_str = '%.2f'
 			else:
 				format_str = '%.1f'
 		else:
 			format_str = '%.1e'
+		if not known:
+			format_str = format_auto
 
-		if (varname == 'potential') or (varname == 'current'):
+		if varname in ['potential', 'current', 'Spar'] :
 			cmap=facCM
-		elif varname in ['flux','energy','eflux','joule','Mflux','Menergy','Meflux','Dflux','Denergy','Deflux','Pflux','Penergy','Peflux']:
+		elif varname in ['flux','energy','eflux','joule',
+				   'Mflux','Menergy','Meflux',
+				   'Dflux','Denergy','Deflux',
+				   'Pflux','Penergy','Peflux',
+				   'Bflux','Benergy','Beflux',
+				   'Cflux','Cenergy','Ceflux']:
 			if not doMNDF:
 				cmap=flxCM
 			else:
@@ -508,14 +552,14 @@ class remix:
 			cmap = cm.YlOrRd
 		elif (varname == 'beta'): 
 			cmap=cm.inferno
-		elif (varname == 'gtype'): 
+		elif (varname in ['gtype', 'Cusp']): 
 			cmap=cm.magma_r
 		elif (varname == 'deltae'): 
 			cmap=cm.viridis
 		else:
-			cmap=None # default is used
+			cmap=None if known else cmap_auto # default is used
 		
-		if varname in ['eflux','Meflux','Deflux','Peflux']:
+		if varname in ['eflux','Meflux','Deflux','Peflux','Beflux','Ceflux']:
 			ri=6500.e3
 			areaMixGrid = self.calcFaceAreas(x,y)*ri*ri
 			hp = areaMixGrid*self.variables[varname]['data'][:,:]/(1.6e-9)
@@ -545,10 +589,6 @@ class remix:
 			tOff = np.pi/2.
 		circles = np.sin(np.array(circle_list)*np.pi/180.)
 
-		
-
-		if varname == 'joule':
-			self.variables[varname]['data'] = self.joule()*1.e3  # convert to mW/m^2
 
 #		variable = self.variables[varname]['data']
 
@@ -571,23 +611,23 @@ class remix:
 			efxAmax = 10 # limit in the Mono-diffuse asymmetric colorbar.
 			numAmax = 1e9
 			engAmax = 20
-			idiff = self.variables['amtype']['data']<=2
-			if varname in ['eflux','Meflux','Deflux','thmeflux']:
-				variable = self.variables[varname]['data']
+			idiff = self['amtype']<=2
+			if varname in ['eflux','Meflux','Deflux','thmeflux','Peflux','Beflux','Ceflux']:
+				variable = self.variables[varname]['data'].copy()
 				variable[idiff] = -abs(variable[idiff])
 				# use linear scale if below 0.1 mW/m^2
 				# set color bar limit at efxAmax mW/m^2
 				vQ = kv.genNorm(efxAmax,doSymLog=False,linP=0.01*efxAmax)
 				p=ax.pcolormesh(theta+tOff,r,variable,cmap=cmap,norm=vQ)
-			elif varname in ['flux','Mflux','Dflux','thmflux']:
-				variable = self.variables[varname]['data']
+			elif varname in ['flux','Mflux','Dflux','thmflux','Pflux','Bflux','Cflux']:
+				variable = self.variables[varname]['data'].copy()
 				variable[idiff] = -abs(variable[idiff])
 				# use linear scale if below 1e7 #/cm^2/s
 				# set color bar limit at numAmax #/cm^2/s
 				vQ = kv.genNorm(numAmax,doSymLog=False,linP=0.01*numAmax)
 				p=ax.pcolormesh(theta+tOff,r,variable,cmap=cmap,norm=vQ)
-			elif varname in ['energy','Menergy','Denergy']:
-				variable = self.variables[varname]['data']
+			elif varname in ['energy','Menergy','Denergy','thmenergy','Penergy','Benergy','Cenergy']:
+				variable = self.variables[varname]['data'].copy()
 				variable[idiff] = -abs(variable[idiff])
 				# use linear scale if below 0.1 keV
 				# set color bar limit at engAmax keV
@@ -602,21 +642,21 @@ class remix:
 					cb=plt.colorbar(p,ax=ax,pad=0.1,shrink=0.85,orientation="horizontal")
 				cb.set_label(cblabels[varname])
 
-				if not doMNDF:
-					ax.text(-75.*np.pi/180.,1.2*r.max(),('min: '+format_str+'\nmax: ' +format_str) % 
-					  (variable.min() ,variable.max()))
-				else:
-					if varname in ['flux','Mflux','Dflux']:
+				if doMNDF:
+					if varname in ['flux','Mflux','Dflux','Pflux','Bflux','Cflux']:
 						cticks = cb.get_ticks()
 						cticklab = [str('{:6.1e}'.format(abs(tick))) for tick in cticks]
 						cb.set_ticklabels(cticklab)
-					if varname in ['eflux','Meflux','Deflux','energy','Menergy','Denergy']:
+					if varname in ['eflux','Meflux','Deflux','energy','Menergy','Denergy','Peflux','Beflux','Ceflux','Benergy','Cenergy']:
 						cticks = cb.get_ticks()
 						cticklab = [str('{:.1f}'.format(abs(tick))) for tick in cticks]
 						cb.set_ticklabels(cticklab)
 				if varname in ['gtype']:
 					cb.set_ticks([0,1])
 					cb.set_ticklabels(['MHD','IMAG'])
+				if varname in ['Cusp']:
+					cb.set_ticks([0,1])
+					cb.set_ticklabels(['Empty','Cusp'])
 			
 		lines, labels = plt.thetagrids((0.,90.,180.,270.),hour_labels)
 		lines, labels = plt.rgrids(circles,lbls,fontsize=8,color=latlblclr)
@@ -627,7 +667,7 @@ class remix:
 		# ax.axis([0,2*np.pi,0,r.max()],'tight')
 		ax.axis([0,2*np.pi,0,r.max()])
 		if (not doInset):
-			if doMNDF and varname in ['eflux','Meflux','Deflux','flux','Mflux','Dflux','energy','Menergy','Denergy']:
+			if doMNDF and varname in ['eflux','Meflux','Deflux','flux','Mflux','Dflux','energy','Menergy','Denergy','Peflux','Beflux','Ceflux','Benergy','Cenergy','Pflux','Bflux','Cflux']:
 				mono=variable.copy()
 				diff=variable.copy()
 				mono[ idiff]=0.0
@@ -639,7 +679,7 @@ class remix:
 			else:
 				ax.text(-75.*np.pi/180.,1.2*r.max(),('min: '+format_str+'\nmax: ' +format_str) % (variable.min() ,variable.max()))
 
-			if varname in ['eflux','Meflux','Deflux','Peflux']:
+			if varname in ['eflux','Meflux','Deflux','Peflux','Beflux','Ceflux']:
 				ax.text(75.*np.pi/180.,1.3*r.max(),('GW: '+format_str) % power)
 			if (varname == 'current'):
 				ax.text(-(73.+45.)*np.pi/180.,1.3*r.max(),('MA: '+format_str) % pfac)
@@ -674,16 +714,16 @@ class remix:
 				   If `returnDeltas` is True, it also includes the differences in theta and phi (dtheta, dphi).
 
 		Raises:
-			SystemExit: If the variables have not been initialized for the specific hemisphere.
+			RuntimeError: If the variables have not been initialized for the specific hemisphere.
 
 		Note:
 			This method assumes that the variables have been initialized for the specific hemisphere
 			by calling the `init_var` method prior to calculating the electric field.
 		"""
 		if not self.Initialized:
-			sys.exit("Variables should be initialized for the specific hemisphere (call init_var) prior to efield calculation.")
+			raise RuntimeError("Variables should be initialized for the specific hemisphere (call init_vars) prior to efield calculation.")
 
-		Psi = self.variables['potential']['data']  # note, these are numbers of cells. self.ion['X'].shape = Nr+1,Nt+1
+		Psi = self['potential']  # note, these are numbers of cells. self.ion['X'].shape = Nr+1,Nt+1
 		Nt,Np = Psi.shape
 
 		# Aliases to keep things short
@@ -741,18 +781,6 @@ class remix:
 			return (-etheta,-ephi,dtheta,dphi)  # E = -grad Psi
 		else:	
 			return (-etheta,-ephi)  # E = -grad Psi			
-
-	def joule(self):
-		"""
-		Calculate the power density in watts per square meter (W/m^2) based on the electric field and conductivity.
-
-		Returns:
-			float: The power density in W/m^2.
-		"""
-		etheta, ephi = self.efield()
-		SigmaP = self.variables['sigmap']['data']
-		J = SigmaP * (etheta ** 2 + ephi ** 2)
-		return J
 
 	# note, here we're taking the Cartesian average for cell centers
 	# this is less accurate than the angular averages that are used in efield above
@@ -814,8 +842,8 @@ class remix:
 					- cosDipAngle (ndarray): Cosine of the dip angle.
 			"""
 			etheta,ephi,dtheta,dphi = self.efield(returnDeltas=True)
-			SigmaH = self.variables['sigmah']['data']
-			SigmaP = self.variables['sigmap']['data']		
+			SigmaH = self['sigmah']
+			SigmaP = self['sigmap']		
 
 			xc,yc,theta,phi = self.cartesianCellCenters()
 
@@ -834,15 +862,21 @@ class remix:
 	# This includes Hall, Pedersen and FAC with the option to do Hall only
 	# Rin = Inner boundary of MHD grid [Re]
 	# See Slava's paper notes
-	def dB(self, xyz, hallOnly=True, Rin=2.0, rsegments=10):
+	def dB(self, xyz, hallOnly=True, Rin=2.0, rsegments=10, maxChunkBytes=256*1024**2):
 		"""
 		Compute the magnetic field (B-field) at given points.
+
+		The currents are always taken from the northern hemisphere (see the
+		ASSUME NORTH / FIXME notes in the code). The hemisphere selected by
+		the caller's last init_vars call is restored on return, so
+		self.variables is left as it was.
 
 		Args:
 			xyz (numpy.ndarray): Array of points where to compute the B-field. The shape should be (N, 3), where N is the number of points and each point is represented by (x, y, z) coordinates in units of Ri.
 			hallOnly (bool): Flag indicating whether to consider only the Hall current or both Hall and Pedersen currents. Default is True.
 			Rin (float): Inner radius of the flux tube in units of Ri. Default is 2.0.
 			rsegments (int): Number of segments to divide the flux tube into. Default is 10.
+			maxChunkBytes (int): Approximate memory budget for the temporary arrays. Destination points are processed in chunks sized to stay within it. Default is 256 MB.
 
 		Returns:
 			dBr (numpy.ndarray): Array of radial component of the B-field at each point.
@@ -853,13 +887,18 @@ class remix:
 		# xyz.shape should be (N,3), where N is the number of points
 		# xyz = (x,y,z) in units of Ri
 
-		if len(xyz.shape)!=2:
-			sys.exit("dB input assumes the array of points of (N,3) size.")			
-		if xyz.shape[1]!=3: 
-			sys.exit("dB input assumes the array of points of (N,3) size.")
+		if len(xyz.shape)!=2 or xyz.shape[1]!=3:
+			raise ValueError("dB input assumes the array of points of (N,3) size.")
 
-		self.init_vars('NORTH')
-		x,y,theta,phi,dtheta,dphi,jht,jhp,jpt,jpp,cosDipAngle = self.hCurrents()
+		prevHemisphere, prevSliced = self._hemisphere, self._sliced
+		try:
+			self.init_vars('NORTH', sliced='pot')
+			x,y,theta,phi,dtheta,dphi,jht,jhp,jpt,jpp,cosDipAngle = self.hCurrents()
+			# FIXME: don't fix sign for south
+			jpara = -self['current'] # note, the sign was inverted by the reader for north, put it back to recover true FAC 
+		finally:
+			if prevHemisphere is not None:
+				self.init_vars(prevHemisphere, sliced=prevSliced)
 		z =  np.sqrt(1.-x**2-y**2)  # ASSUME NORTH
 #		z = -np.sqrt(1.-x**2-y**2)	# ASSUME SOUTH
 
@@ -894,56 +933,72 @@ class remix:
 		jy = jTheta*np.cos(tSource)*np.sin(pSource) + jPhi*np.cos(pSource)
 		jz =-jTheta*np.sin(tSource)
 
-		# x,y,z are size (ntheta,nphi)
-		# make array of destination points on the mix grid
-		# add fake dimension for numpy broadcasting
-		xDest = xyz[np.newaxis,np.newaxis,:,0]
-		yDest = xyz[np.newaxis,np.newaxis,:,1]
-		zDest = xyz[np.newaxis,np.newaxis,:,2]				
-
-		# up to here things are fast (checked for both source and destination 90x720 grids)
-		# the operations below are slow and kill the memory becase (90x720)^2 (the size of each array below) is ~30GB
-		# solution: break the destination grid up into pieces before passing here
-
-		# vector between destination and source
-		Rx = xDest - xSource
-		Ry = yDest - ySource
-		Rz = zDest - zSource
-		R  = np.sqrt(Rx**2+Ry**2+Rz**2)
-
-		# vector product with the current
 		# note the multiplication by sin(tSource)*dtSource*dpSource -- area of the surface element
-		#
-		# note on normalization
-		# Efield is computed in V/m, sigma is also in SI units
-		# Current coming out of hCurrents() should be in SI units [A/m] (height integrated).
-		# The Biot-Savart law is mu0/4pi*Int( j x r' dV/|r'|^3 ) = 
-		# mu0/4pi Int( j x r'hat r^2 dr sin(theta) dtheta dphi /|r'|^2) = 
-		# mu0/4pi Int( (j dr) x r'hat (r/Ri)^2 sin(theta) dtheta dphi /(|r'|/Ri)^2)
-		# where we have combined j and dr (= j dr) which is what is coming out of hCurrents in SI units
-		# and normalized everything else to Ri, which it already is in the code below
-		# in other words the fields below should be in [T]		
 		dA = np.sin(tSource)*dtSource*dpSource
-		dBx = mu0o4pi*np.sum( (jy*Rz - jz*Ry)*dA/R**3,axis=(0,1))
-		dBy = mu0o4pi*np.sum( (jz*Rx - jx*Rz)*dA/R**3,axis=(0,1))
-		dBz = mu0o4pi*np.sum( (jx*Ry - jy*Rx)*dA/R**3,axis=(0,1))
 
 		if not hallOnly:
-			intx,inty,intz = self.BSFluxTubeInt(xyz,Rinner=Rin*Re/Ri,rsegments=rsegments)
-			# FIXME: don't fix sign for south
-			jpara = -self.variables['current']['data'] # note, the sign was inverted by the reader for north, put it back to recover true FAC 
 			jpara = jpara[:,:,np.newaxis]
 			cosd  = abs(cosDipAngle[:,:,np.newaxis])  # note, only need abs value of cosd regardless of hemisphere
 
-			# note on normalization
-			# jpara is in microA/m^2 -- convert to A (1.e-6)
-			# further, after all is said and done and all distance-like variables are accounted for
-			# the answer below should be multiplied by Ri in m (6.5e6)
-			# factors of 1.e6 cancel out and we only have Ri
-			dBx += Ri*mu0o4pi*np.sum(jpara*dA*cosd*intx,axis=(0,1))
-			dBy += Ri*mu0o4pi*np.sum(jpara*dA*cosd*inty,axis=(0,1))
-			dBz += Ri*mu0o4pi*np.sum(jpara*dA*cosd*intz,axis=(0,1))
+		# The source-destination arrays below are (ntheta,nphi,npoints), and
+		# BSFluxTubeInt's are (rsegments,ntheta,nphi,npoints): a full 90x720
+		# destination grid would need ~30GB. Process the destination points in
+		# chunks that keep the temporaries within maxChunkBytes (measured peak:
+		# ~7 (ntheta,nphi) float64 arrays per point for the Hall/Pedersen sum,
+		# ~75 more with the flux-tube integral at rsegments=10).
+		bytesPerPoint = 8*x.size*(8 if hallOnly else 8 + 8*rsegments)
+		nChunk = max(1, int(maxChunkBytes // bytesPerPoint))
+		N = xyz.shape[0]
+		dBx = np.zeros(N)
+		dBy = np.zeros(N)
+		dBz = np.zeros(N)
+		for i0 in range(0, N, nChunk):
+			sl = slice(i0, i0 + nChunk)
+			xyzChunk = xyz[sl]
 
+			# x,y,z are size (ntheta,nphi)
+			# make array of destination points
+			# add fake dimension for numpy broadcasting
+			xD = xyzChunk[np.newaxis,np.newaxis,:,0]
+			yD = xyzChunk[np.newaxis,np.newaxis,:,1]
+			zD = xyzChunk[np.newaxis,np.newaxis,:,2]
+
+			# vector between destination and source
+			Rx = xD - xSource
+			Ry = yD - ySource
+			Rz = zD - zSource
+			R  = np.sqrt(Rx**2+Ry**2+Rz**2)
+
+			# vector product with the current
+			#
+			# note on normalization
+			# Efield is computed in V/m, sigma is also in SI units
+			# Current coming out of hCurrents() should be in SI units [A/m] (height integrated).
+			# The Biot-Savart law is mu0/4pi*Int( j x r' dV/|r'|^3 ) = 
+			# mu0/4pi Int( j x r'hat r^2 dr sin(theta) dtheta dphi /|r'|^2) = 
+			# mu0/4pi Int( (j dr) x r'hat (r/Ri)^2 sin(theta) dtheta dphi /(|r'|/Ri)^2)
+			# where we have combined j and dr (= j dr) which is what is coming out of hCurrents in SI units
+			# and normalized everything else to Ri, which it already is in the code below
+			# in other words the fields below should be in [T]		
+			dBx[sl] = mu0o4pi*np.sum( (jy*Rz - jz*Ry)*dA/R**3,axis=(0,1))
+			dBy[sl] = mu0o4pi*np.sum( (jz*Rx - jx*Rz)*dA/R**3,axis=(0,1))
+			dBz[sl] = mu0o4pi*np.sum( (jx*Ry - jy*Rx)*dA/R**3,axis=(0,1))
+
+			if not hallOnly:
+				intx,inty,intz = self.BSFluxTubeInt(xyzChunk,Rinner=Rin*Re/Ri,rsegments=rsegments)
+
+				# note on normalization
+				# jpara is in microA/m^2 -- convert to A (1.e-6)
+				# further, after all is said and done and all distance-like variables are accounted for
+				# the answer below should be multiplied by Ri in m (6.5e6)
+				# factors of 1.e6 cancel out and we only have Ri
+				dBx[sl] += Ri*mu0o4pi*np.sum(jpara*dA*cosd*intx,axis=(0,1))
+				dBy[sl] += Ri*mu0o4pi*np.sum(jpara*dA*cosd*inty,axis=(0,1))
+				dBz[sl] += Ri*mu0o4pi*np.sum(jpara*dA*cosd*intz,axis=(0,1))
+
+		xDest = xyz[np.newaxis,np.newaxis,:,0]
+		yDest = xyz[np.newaxis,np.newaxis,:,1]
+		zDest = xyz[np.newaxis,np.newaxis,:,2]
 
 		# finally, convert to spherical *at the destination*
 		# note, this is ugly because we specified the spherical grid before passing to this function (in calcdB.py)
@@ -959,7 +1014,7 @@ class remix:
 
 	# FIXME: Make work for SOUTH
 	def BSFluxTubeInt(self,xyz,Rinner,rsegments = 10):
-		"""
+		r"""
 		Compute flux-tube Biot-Savart integral \int dl bhat x r'/|r'|^3
 
 		Args:
@@ -973,10 +1028,8 @@ class remix:
 		"""
 		
 
-		if len(xyz.shape)!=2:
-			sys.exit("dB input assumes the array of points of (N,3) size.")			
-		if xyz.shape[1]!=3: 
-			sys.exit("dB input assumes the array of points of (N,3) size.")
+		if len(xyz.shape)!=2 or xyz.shape[1]!=3:
+			raise ValueError("dB input assumes the array of points of (N,3) size.")
 
 		xc,yc,theta,phi = self.cartesianCellCenters()
 
@@ -995,7 +1048,12 @@ class remix:
 		# arsin is in the range [-pi/2,pi/2]
 		# the result below is >0, i.e., we only take the part of the field line
 		# that lies in the same hemisphere as the ionospheric footpoint
-		thetam = np.arcsin(np.sqrt(Rcenters)*np.sin(theta))   
+		# A footpoint's dipole field line peaks at L = 1/sin^2(theta); segments
+		# with Rcenters > L do not exist (arcsin argument > 1 -> NaN, which
+		# would poison every sum below), so they are dropped from the integral.
+		sinm = np.sqrt(Rcenters)*np.sin(theta)
+		onLine = sinm < 1.
+		thetam = np.arcsin(np.where(onLine, sinm, 0.))
 
 		# note order: R, theta, phi
 		x = Rcenters*np.sin(thetam)*np.cos(phi)
@@ -1004,7 +1062,7 @@ class remix:
 
 		# distance along flux tube for given dR
 #		dl = dR*np.sqrt(1.+Rcenters*np.sin(theta)**2/4./(1.-Rcenters*np.sin(theta)**2))
-		dl = dR*np.sqrt(1.+3.*np.cos(thetam)**2)/2./np.cos(thetam)
+		dl = np.where(onLine, dR*np.sqrt(1.+3.*np.cos(thetam)**2)/2./np.cos(thetam), 0.)
 
 		# unit vector in B-direction (e.g., Baumjohann Eq. 3.1 -- note their use of latitude vs colatitude)
 #		br = -2.*np.sqrt(1-Rcenters*np.sin(theta)**2)/np.sqrt(4.-3.*Rcenters*np.sin(theta)**2)

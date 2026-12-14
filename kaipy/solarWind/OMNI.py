@@ -1,11 +1,13 @@
-# Standard modules
-import datetime
-import re
+# Custom
+import kaipy.transform
+from kaipy.solarWind.SolarWind import SolarWind
+from kaipy.kdefs import *
 
-# Third-party modules
+# 3rd party
 import numpy
 from cdasws import CdasWs
 from pyspedas import get_data
+from urllib.request import urlopen
 try:
     # Try the newer import path first (for recent pyspedas versions)
     from pyspedas.projects import kyoto
@@ -13,10 +15,10 @@ except ImportError:
     # Fall back to the older import path
     from pyspedas import kyoto
 
-# Kaipy modules
-import kaipy.transform
-from kaipy.solarWind.SolarWind import SolarWind
-from kaipy.kdefs import *
+# Standard
+import datetime
+import os
+import re
 
 class OMNI(SolarWind):
     """
@@ -184,7 +186,7 @@ class OMNI(SolarWind):
 
             lastValidIndex = -1
             for curIndex,row in enumerate(data):
-                if row[varIdx] in numpy.float32(self.bad_data) or numpy.isnan(row[varIdx]) or numpy.ma.is_masked(row[varIdx]):
+                if numpy.isclose(numpy.float32(row[varIdx]), numpy.float32(self.bad_data)).any() or numpy.isnan(row[varIdx]) or numpy.ma.is_masked(row[varIdx]):
                     # This item has bad data.
                     hasBeenInterpolated[curIndex, varIdx-1] = True
                     if (lastValidIndex == -1) & (curIndex == len(data)-1):
@@ -375,26 +377,15 @@ class OMNI(SolarWind):
         Returns:
             None
         """
-        for i,data in enumerate(dataArray):
-            d = dates[i]
-
-            # Update magnetic field
-            b_gsm = kaipy.transform.GSEtoGSM(data[1], data[2], data[3], d)        
-            data[1] = b_gsm[0]
-            data[2] = b_gsm[1]
-            data[3] = b_gsm[2]
-
-            # Update Velocity
-            v_gsm = kaipy.transform.GSEtoGSM(data[4], data[5], data[6], d)
-            data[4] = v_gsm[0]
-            data[5] = v_gsm[1]
-            data[6] = v_gsm[2]
-
-            # Update Bowshock Location
-            bs_gsm = kaipy.transform.GSEtoGSM(data[13], data[14], data[15], d)
-            data[13] = bs_gsm[0]
-            data[14] = bs_gsm[1]
-            data[15] = bs_gsm[2]
+        # One rotation matrix per timestamp, shared by B, V and bow shock (and cached
+        # for the later GSM->SM conversions, which use the same timestamps).
+        xf = self._xform()
+        for c in ((1, 2, 3), (4, 5, 6), (13, 14, 15)):
+            gx, gy, gz = xf.rotate(dates, 'GSE_GSM',
+                                   dataArray[:, c[0]], dataArray[:, c[1]], dataArray[:, c[2]])
+            dataArray[:, c[0]] = gx
+            dataArray[:, c[1]] = gy
+            dataArray[:, c[2]] = gz
 
     def _readDst(self,startTime,endTime):
         """
@@ -490,12 +481,182 @@ class OMNIW(OMNI):
 
     """
 
-    def __init__(self, fWIND=None, doFilter=False, sigmaVal=3.0, windowsize=5):
+    # Canonical field name -> regex tried against each OMNIWeb custom-subset .fmt item's
+    # free-text label (case-insensitive, order-independent). A user's custom subset request
+    # can list columns in any order and include extra items OMNIW doesn't need (e.g. "Flow
+    # speed") -- every label is checked against every pattern, so position never matters and
+    # unrecognized items are simply ignored rather than rejected.
+    _WIND_FIELD_PATTERNS = {
+        'year': r'^year\b',
+        'doy': r'^day\b',
+        'hour': r'^hour\b',
+        'minute': r'^min(ute)?\b',
+        'bx': r'^bx\b',
+        'by': r'^by\b',
+        'bz': r'^bz\b',
+        'vx': r'^vx\b',
+        'vy': r'^vy\b',
+        'vz': r'^vz\b',
+        'n': r'^(proton\s+density|density)\b',
+        'temperature': r'^temp(erature)?\b',
+        'x_target': r'^x\s*\(?\s*(target|bsn)\b',
+        'y_target': r'^y\s*\(?\s*(target|bsn)\b',
+        'z_target': r'^z\s*\(?\s*(target|bsn)\b',
+    }
+    # Human-readable description of each field OMNIW actually needs -- used only to build a
+    # clear "you're missing X" error naming what to add to the OMNIWeb custom-subset request.
+    _WIND_FIELD_DESCRIPTIONS = {
+        'year': 'Year',
+        'doy': 'Day (day of year)',
+        'hour': 'Hour',
+        'minute': 'Minute',
+        'bx': 'BX, nT (GSE)',
+        'by': 'BY, nT (GSE)',
+        'bz': 'BZ, nT (GSE)',
+        'vx': 'Vx Velocity, km/s (GSE)',
+        'vy': 'Vy Velocity, km/s (GSE)',
+        'vz': 'Vz Velocity, km/s (GSE)',
+        'n': 'Proton Density, n/cc',
+        'temperature': 'Temperature, K',
+        'x_target': 'X (target/BSN), Re',
+        'y_target': 'Y (target/BSN), Re',
+        'z_target': 'Z (target/BSN), Re',
+    }
+    # Bx is frame-invariant under the shared-X-axis GSE<->GSM rotation; By/Bz/Vy/Vz are not --
+    # OMNIW's whole pipeline (see class docstring) assumes GSE, so these need checking.
+    _WIND_REQUIRES_GSE = ('by', 'bz', 'vy', 'vz')
+
+    @staticmethod
+    def __resolve_wind_file_pair(fWIND):
+        """
+        Given either half of an OMNIWeb custom-subset file pair (the '.lst' data file or its
+        companion '.fmt' format file), return (lst_path, fmt_path) -- erroring clearly if the
+        other half can't be found alongside it (OMNIWeb always produces both with matching
+        basenames).
+        """
+        base, ext = os.path.splitext(fWIND)
+        ext_lower = ext.lower()
+        if ext_lower == '.lst':
+            lst_path, fmt_path = fWIND, base + '.fmt'
+        elif ext_lower == '.fmt':
+            fmt_path, lst_path = fWIND, base + '.lst'
+        else:
+            raise ValueError(
+                f"-fn must point to an OMNIWeb custom-subset '.lst' (data) or '.fmt' (format) "
+                f"file -- got {fWIND!r}, which has neither extension."
+            )
+        if not os.path.isfile(lst_path):
+            raise FileNotFoundError(
+                f"WIND data file not found: {lst_path!r} (resolved from -fn={fWIND!r})"
+            )
+        if not os.path.isfile(fmt_path):
+            raise FileNotFoundError(
+                f"WIND format file not found: {fmt_path!r} (resolved from -fn={fWIND!r}) -- "
+                f"OMNIWeb custom-subset requests always produce a '.lst'/'.fmt' pair with "
+                f"matching basenames; re-download both files together."
+            )
+        return lst_path, fmt_path
+
+    @classmethod
+    def __parse_wind_fmt_file(cls, fmt_path):
+        """
+        Parse an OMNIWeb custom-subset '.fmt' file into an ordered list of
+        {'index', 'label', 'format', 'width', 'canonical'} dicts, one per data column in the
+        file's own column order ('index' is the 1-based position used to slice the matching
+        '.lst' file). 'canonical' is the recognized field name (_WIND_FIELD_PATTERNS) or None
+        for an item the user included that OMNIW doesn't need (e.g. 'Flow speed') -- extra
+        items are fine and simply carried through unused. Column order is NOT assumed to match
+        any particular layout: every label is matched against every pattern regardless of its
+        position, so a custom subset can list required fields in any order.
+
+        Raises ValueError listing every missing required field at once if any of
+        _WIND_FIELD_DESCRIPTIONS isn't present, or if a By/Bz/Vy/Vz item is explicitly GSM
+        (OMNIW requires GSE).
+        """
+        item_re = re.compile(r'^\s*(\d+)\s+(.+?)\s+([IF]\d+(?:\.\d+)?)\s*$')
+        items = []
+        with open(fmt_path) as f:
+            for line in f:
+                m = item_re.match(line)
+                if not m:
+                    continue
+                index, label, fmt_code = m.groups()
+                width = int(re.match(r'^[IF](\d+)', fmt_code).group(1))
+                canonical = None
+                for name, pattern in cls._WIND_FIELD_PATTERNS.items():
+                    if re.search(pattern, label, re.IGNORECASE):
+                        canonical = name
+                        break
+                items.append({
+                    'index': int(index), 'label': label, 'format': fmt_code,
+                    'width': width, 'canonical': canonical,
+                })
+
+        found = {item['canonical'] for item in items if item['canonical'] is not None}
+        missing = [name for name in cls._WIND_FIELD_DESCRIPTIONS if name not in found]
+        if missing:
+            missing_desc = '\n'.join(f"  - {cls._WIND_FIELD_DESCRIPTIONS[name]}" for name in missing)
+            found_desc = '\n'.join(f"  {it['index']}: {it['label']} ({it['format']})" for it in items)
+            raise ValueError(
+                f"WIND format file {fmt_path!r} is missing required column(s):\n{missing_desc}\n\n"
+                f"Regenerate the OMNIWeb custom-subset request to also include the above (or "
+                f"double check they weren't requested under a different label). Columns "
+                f"actually found in this file:\n{found_desc}"
+            )
+
+        for name in cls._WIND_REQUIRES_GSE:
+            label = next(it['label'] for it in items if it['canonical'] == name)
+            if re.search(r'\bgsm\b', label, re.IGNORECASE) and not re.search(r'\bgse\b', label, re.IGNORECASE):
+                raise ValueError(
+                    f"WIND format file {fmt_path!r}: column {label!r} is in GSM coordinates, "
+                    f"but OMNIW requires GSE for By/Bz/Vy/Vz. Regenerate the OMNIWeb "
+                    f"custom-subset request using the GSE component instead."
+                )
+
+        return items
+
+    @staticmethod
+    def __read_wind_lst_file(lst_path, fmt_items):
+        """
+        Parse a '.lst' file using the fixed-width column layout derived from its '.fmt' file
+        (fmt_items, from __parse_wind_fmt_file). OMNIWeb custom-subset files pack each column
+        to its exact declared Fortran field width with no guaranteed delimiter between adjacent
+        columns (a value filling its full width abuts the next field with zero separating
+        space), so this slices by character position rather than splitting on whitespace.
+        Returns {canonical_name: 1D float array}, one entry per recognized column -- columns
+        present in the file but not needed by OMNIW are parsed but simply left out of the
+        result.
+        """
+        widths = [item['width'] for item in fmt_items]
+        starts = numpy.cumsum([0] + widths[:-1])
+        ends = numpy.cumsum(widths)
+
+        rows = []
+        with open(lst_path) as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                rows.append([float(line[s:e]) for s, e in zip(starts, ends)])
+        data_array = numpy.array(rows)
+
+        return {
+            item['canonical']: data_array[:, item['index'] - 1]
+            for item in fmt_items if item['canonical'] is not None
+        }
+
+    def __init__(self, fWIND=None, t0=None, t1=None, doFilter=False, sigmaVal=3.0, windowsize=5):
         """
         Initialize the OMNI class.
 
         Args:
-            fWIND (str): Path to the solar wind data file. Default is None.
+            fWIND (str): Path to an OMNIWeb custom-subset file -- either the '.lst' (data) or
+                '.fmt' (format) file of the pair; whichever one is given, its companion is
+                located automatically alongside it (same basename, same directory). The .fmt
+                file is parsed to determine which column is which and to confirm every field
+                OMNIW needs is present, regardless of the order columns were requested in or
+                whether extra optional columns were also included. Default is None (fetch the
+                equivalent data automatically from SPDF's high-res OMNI WIND-specific product
+                instead of reading a local file).
             doFilter (bool): Flag indicating whether to apply filtering. Default is False.
             sigmaVal (float): Sigma value for filtering. Default is 3.0.
             windowsize (int): Size of the window for filtering. Should be odd and centered on index. Default is 5.
@@ -518,10 +679,9 @@ class OMNIW(OMNI):
                          ]
         self.good_quality = [4098,14338]
         
-        print('Retrieving solar wind data from CDAWeb')
-        self.__read(fWIND)
+        self.__read(t0,t1,fWIND=fWIND)
 
-    def __read(self, fWIND):
+    def __read(self, t0,t1,fWIND=None):
         """
         Read the solar wind file and store the results in the self.data TimeSeries object.
 
@@ -534,11 +694,11 @@ class OMNIW(OMNI):
         Raises:
             Exception: If the WIND and OMNI data have different variables or different times.
         """
-        (startDate, endDate, Wdates, Wdata) = self.__readWData(fWIND)
+        (startDate, endDate, Wdates, Wdata) = self.__readWData(t0,t1,fWIND=fWIND)
         (Odates, Odata) = self.__readOData(startDate,endDate)
         (WdataArray, WhasBeenInterpolated) = self._removeBadData(Wdata)
         (OdataArray, OhasBeenInterpolated) = self._removeBadData(Odata)
-        (dates,dataArray, hasBeenInterpolated, dataOrigin) = self.__combineData(Wdates,WdataArray,WhasBeenInterpolated,Odates,OdataArray,OhasBeenInterpolated)
+        (dates,dataArray, hasBeenInterpolated, dataOrigin) = self.__combineData(Wdates,WdataArray,WhasBeenInterpolated,Odates,OdataArray,OhasBeenInterpolated,t0,t1)
         (dataArray, hasBeenInterpolated) = self._removeBadData(dataArray,hasBeenInterpolated)
         if self.filter:
             (dataArray, hasBeenInterpolated) = self._coarseFilter(dataArray, hasBeenInterpolated)
@@ -547,41 +707,45 @@ class OMNIW(OMNI):
         self._appendDerivedQuantities()
 
         
-    def __readWData(self, fWIND):
+    def __readWData(self, t0,t1,fWIND=None):
         """
         Returns a 2D array (of strings) containing data from the file.
-        
-        TODO: Read the fmt and figure out which column is which. This would make things easier
-        and more user-friendly. However, for now, we'll just assume the file is exactly 
-        these quantities in this order.
         """
-        
+
         cdas = CdasWs()
 
-        print('Retrieving solar wind data from WIND file')
-        filedata = numpy.genfromtxt(fWIND)
-        ntimes = numpy.shape(filedata)[0]
-        
-        yrs = filedata[:,0]
-        doy = filedata[:,1]
-        hrs = filedata[:,2]
-        mns = filedata[:,3]
-        bx  = filedata[:,4] #nT
-        by  = filedata[:,5] #nT
-        bz  = filedata[:,6] #nT
-        vx  = filedata[:,7] #km/s
-        vy  = filedata[:,8] #km/s
-        vz  = filedata[:,9] #km/s
-        n   = filedata[:,10] #n/cc
-        T   = filedata[:,11] #K
-        xBow   = filedata[:,12] #RE
-        yBow   = filedata[:,13] #RE
-        zBow   = filedata[:,14] #RE
-        
-        t0 = datetime.datetime(int(yrs[0]),1,1,hour=int(hrs[0]),minute=int(mns[0])) + datetime.timedelta(int(doy[0])-1)
-        t1 = datetime.datetime(int(yrs[-1]),1,1,hour=int(hrs[-1]),minute=int(mns[-1])) + datetime.timedelta(int(doy[-1])-1)
-        t0r = t0.strftime("%Y-%m-%dT%H:%M:%SZ")
-        t1r = t1.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if fWIND is not None:
+            print('Retrieving solar wind data from WIND file')
+            lst_path, fmt_path = self.__resolve_wind_file_pair(fWIND)
+            fmt_items = self.__parse_wind_fmt_file(fmt_path)
+            cols = self.__read_wind_lst_file(lst_path, fmt_items)
+            ntimes = len(cols['year'])
+
+            yrs = cols['year']
+            doy = cols['doy']
+            hrs = cols['hour']
+            mns = cols['minute']
+            bx  = cols['bx']            #nT
+            by  = cols['by']            #nT
+            bz  = cols['bz']            #nT
+            vx  = cols['vx']            #km/s
+            vy  = cols['vy']            #km/s
+            vz  = cols['vz']            #km/s
+            n   = cols['n']             #n/cc
+            T   = cols['temperature']   #K
+            xBow   = cols['x_target']   #RE
+            yBow   = cols['y_target']   #RE
+            zBow   = cols['z_target']   #RE
+
+        else:
+            print('Retrieving OMNI propagated WIND data from OMNIWeb')
+            yrs,doy,hrs,mns,bx,by,bz,vx,vy,vz,n,T,xBow,yBow,zBow =self.__getOMNIWIND(t0,t1)
+            ntimes = len(yrs)
+
+        t0w = datetime.datetime(int(yrs[0]),1,1,hour=int(hrs[0]),minute=int(mns[0])) + datetime.timedelta(int(doy[0])-1)
+        t1w = datetime.datetime(int(yrs[-1]),1,1,hour=int(hrs[-1]),minute=int(mns[-1])) + datetime.timedelta(int(doy[-1])-1)
+        t0r = t0w.strftime("%Y-%m-%dT%H:%M:%SZ")
+        t1r = t1w.strftime("%Y-%m-%dT%H:%M:%SZ")
         
         status,fOMNI = cdas.get_data(
            'OMNI_HRO_1MIN',
@@ -641,7 +805,7 @@ class OMNIW(OMNI):
         cdas = CdasWs()
         
         #obtain 1 minute resolution observations from OMNI dataset
-        print('Retrieving solar wind data from CDAWeb')
+        print('Retrieving OMNI solar wind data from CDAWeb')
         status,fh = cdas.get_data(
            'OMNI_HRO_1MIN',
             ['BX_GSE','BY_GSE','BZ_GSE',
@@ -712,8 +876,123 @@ class OMNIW(OMNI):
                          name='Metadata for WIND Solar Wind file',
                          units='n/a',
                          data=metadata)
+        
+    def __getOMNIWIND(self, t0, t1):
+        """
+        Get the OMNI propagated WIND solar wind data for the specified time range.
+
+        Args:
+            t0 (datetime): Start time.
+            t1 (datetime): End time.
+
+        Returns:
+            tuple: A tuple containing the years, days of year, hours, minutes, and solar wind data.
+        """
+        # URL to read from
+        url = f'https://spdf.gsfc.nasa.gov/pub/data/omni/high_res_omni/sc_specific/wind_min_b{t0.year}.txt'
+        # Check if the file exists and is accessible
+        try:
+            with urlopen(url) as response:
+                pass
+        except:
+            raise RuntimeError(f"OMNI WIND data for {t0.year} is missing or inaccessible.")
+
+        # Field widths from the Fortran format
+        field_widths = [
+            4, 4, 3, 3, 4, 4, 4, 7,       # I4, I4, 2I3, 2I4, F4.1, I7
+            6, 6, 6,                     # 3F6.2
+            8, 8, 8, 8, 8, 8,            # 6F8.2
+            7, 6, 8, 8,                  # I7, F6.2, 2F8.2
+            4,                           # I4
+            8, 8, 8, 8,                  # 4F8.1
+            7, 9,                        # F7.2, F9.0
+            8, 8, 8,                     # 3F8.2
+            8, 8, 8, 8,                  # 4F8.2
+            7, 7                        # 2I7
+        ]
+        columns_info = [
+            ("year",               "I4",     "Year: 1995 ... 2010"),
+            ("doy",                "I4",     "Day of year: 1 ... 365/366"),
+            ("hour",               "I3",     "Hour: 0 ... 23"),
+            ("minute",             "I3",     "Minute: 0 ... 59 (start of average)"),
+            ("npts_imf_avg",       "I4",     "# of points in IMF averages"),
+            ("pct_interp",         "I4",     "Percent interpolated (see footnote A)"),
+            ("cpmv_flag",          "F4.1",   "CP/MV Flag (see footnote A)"),
+            ("timeshift",          "I7",     "Timeshift, seconds"),
+            ("phasen_x",           "F6.2",   "Phase front normal X (GSE unit vector, X > 0)"),
+            ("phasen_y",           "F6.2",   "Phase front normal Y (GSE unit vector)"),
+            ("phasen_z",           "F6.2",   "Phase front normal Z (GSE unit vector)"),
+            ("b_scalar",           "F8.2",   "Scalar B (nT)"),
+            ("bx_gse",             "F8.2",   "Bx (nT) in GSE"),
+            ("by_gse",             "F8.2",   "By (nT) in GSE"),
+            ("bz_gse",             "F8.2",   "Bz (nT) in GSE"),
+            ("by_gsm",             "F8.2",   "By (nT) in GSM"),
+            ("bz_gsm",             "F8.2",   "Bz (nT) in GSM"),
+            ("rms_timeshift",      "I7",     "RMS of timeshift (sec)"),
+            ("rms_phasen",         "F6.2",   "RMS of phase front normal (unitless)"),
+            ("rms_b_scalar",       "F8.2",   "RMS of scalar B (nT)"),
+            ("rms_b_vector",       "F8.2",   "RMS of magnetic field vector (nT)"),
+            ("npts_plasma_avg",    "I4",     "# of points in plasma averages"),
+            ("v_flow",             "F8.1",   "Flow speed (km/s)"),
+            ("vx",                 "F8.1",   "Vx (km/s) in GSE"),
+            ("vy",                 "F8.1",   "Vy (km/s) in GSE"),
+            ("vz",                 "F8.1",   "Vz (km/s) in GSE"),
+            ("density",            "F7.2",   "Proton density (n/cc)"),
+            ("temperature",        "F9.0",   "Proton temperature (K)"),
+            ("sc_x",               "F8.2",   "Spacecraft X (GSE, Re)"),
+            ("sc_y",               "F8.2",   "Spacecraft Y (GSE, Re)"),
+            ("sc_z",               "F8.2",   "Spacecraft Z (GSE, Re)"),
+            ("target_x",           "F8.2",   "Target X (GSE, Re)"),
+            ("target_y",           "F8.2",   "Target Y (GSE, Re)"),
+            ("target_z",           "F8.2",   "Target Z (GSE, Re)"),
+            ("rms_target",         "F8.2",   "RMS of target location (Re)"),
+            ("dbot1",              "I7",     "DBOT1 (sec, see footnote C)"),
+            ("dbot2",              "I7",     "DBOT2 (sec, see footnote C)")
+        ]
+
+        # Get cumulative start and end positions for slicing
+        starts = np.cumsum([0] + field_widths[:-1])
+        ends = np.cumsum(field_widths)
+
+        # Helper function to slice line into float values
+        def parse_line(line):
+            return [float(line[start:end]) for start, end in zip(starts, ends)]
+
+        # Read and parse the data
+        with urlopen(url) as response:
+            data = [
+                parse_line(line.decode("utf-8"))
+                for line in response
+                if not line.startswith(b"#") and len(line.strip()) >= sum(field_widths)
+            ]
+
+        # Convert list of lists to NumPy array
+        data_array = np.array(data)
+        # Convert array to dictionary with column names
+        data_dict = {name: data_array[:, i] for i, (name, _, _) in enumerate(columns_info)}
+        column_docs = {name: comment for name, _, comment in columns_info}
+
+         # Extract time components
+        years = data_dict["year"].astype(int)
+        doys  = data_dict["doy"].astype(int)
+        hours = data_dict["hour"].astype(int)
+        mins  = data_dict["minute"].astype(int)
+
+        # Convert to datetime objects (vectorized)
+        datetimes = np.array([
+            datetime.datetime(year, 1, 1) + datetime.timedelta(days=int(doy - 1),hours=int(hr), minutes=int(mn))
+            for year, doy, hr, mn in zip(years, doys, hours, mins)
+        ])
+
+        # Boolean mask
+        mask = (datetimes >= t0) & (datetimes <= t1)
+
+        return (data_dict['year'][mask],data_dict['doy'][mask],data_dict['hour'][mask],data_dict['minute'][mask],
+                data_dict['bx_gse'][mask],data_dict['by_gse'][mask],data_dict['bz_gse'][mask],
+                data_dict['vx'][mask],data_dict['vy'][mask],data_dict['vz'][mask],data_dict['density'][mask],data_dict['temperature'][mask],
+                data_dict['target_x'][mask],data_dict['target_y'][mask],data_dict['target_z'][mask])
        
-    def __combineData(self,Wdates,WdataArray,WhasBeenInterpolated,Odates,OdataArray,OhasBeenInterpolated):
+    def __combineData(self,Wdates,WdataArray,WhasBeenInterpolated,Odates,OdataArray,OhasBeenInterpolated,t0,t1):
         """
         This method combines the W data with the O data.
         Starting with the OMNI data, if there is a window of consecutive missing data
@@ -764,9 +1043,467 @@ class OMNIW(OMNI):
                 else:
                     # use original OMNI if no interp
                     dataOrigin[curIndex,varIdx-1] = 1
+
+        # Make sure dates is a NumPy array
+        dates = np.array(dates)
         
-        return (dates,dataArray, hasBeenInterpolated, dataOrigin)
+        # Create a boolean mask
+        mask = (dates >= t0) & (dates <= t1)
+
+        # Apply mask to all arrays
+        dates_filtered = dates[mask]
+        dataArray_filtered = dataArray[mask,...]
+        hasBeenInterpolated_filtered = hasBeenInterpolated[mask,...]
+        dataOrigin_filtered = dataOrigin[mask,...]
+
+        return (dates_filtered,dataArray_filtered, hasBeenInterpolated_filtered, dataOrigin_filtered)
          
+def main():
+    import doctest
+    doctest.testmod()
+
+if __name__ == '__main__':
+    main()
+
+
+class OMNIA(OMNIW):
+    """
+    OMNIA Solar Wind file from CDAweb [http://cdaweb.gsfc.nasa.gov/].
+    Data stored in GSE coordinates.
+
+    Args:
+        fACE (str): Path to the ACE file.
+        doFilter (bool): Flag indicating whether to apply filtering to the data.
+        sigmaVal (float): Sigma value for the filtering.
+        windowsize (int): Size of the window for data interpolation.
+
+    Attributes:
+        filter (bool): Flag indicating whether filtering is applied.
+        sigma (float): Sigma value for the filtering.
+        windowsize (int): Size of the window for data interpolation.
+        bad_data (list): List of values considered as bad data.
+        good_quality (list): List of values considered as good quality.
+        data (TimeSeries): TimeSeries object to store the solar wind data.
+
+    Methods:
+        __init__(self, fACE=None, doFilter=False, sigmaVal=3.0, windowsize=5): Constructor method.
+        __read(self, fACE): Read the solar wind file and store results in self.data TimeSeries object.
+        __readAData(self, fACE): Read the ACE data from file.
+        __readOData(self, t0r, t1r): Read the OMNI data from CDAWeb.
+        __appendMetaData(self, date, filename): Add standard metadata to the data dictionary.
+        __combineData(self, Adates, AdataArray, AhasBeenInterpolated, Odates, OdataArray, OhasBeenInterpolated): Combine the ACE and OMNI data.
+
+    """
+
+    def __init__(self, fACE=None, t0=None, t1=None, doFilter=False, sigmaVal=3.0, windowsize=5):
+        """
+        Initialize the OMNI class.
+
+        Args:
+            fACE (str): Path to the solar wind data file. Default is None.
+            doFilter (bool): Flag indicating whether to apply filtering. Default is False.
+            sigmaVal (float): Sigma value for filtering. Default is 3.0.
+            windowsize (int): Size of the window for filtering. Should be odd and centered on index. Default is 5.
+        """
+        SolarWind.__init__(self)
+
+        self.filter = doFilter
+        self.sigma = sigmaVal
+        self.windowsize = windowsize
+        
+        self.bad_data = [-999.900, 
+                         99999.9, # V
+                         9999.99, # B
+                         999.990, # density
+                         1.00000E+07, # Temperature
+                         9999999.0, # Temperature
+                         99999, # Activity indices 
+                         9999000, # SWE del_time
+                         -1e31 # SWE & MFI                      
+                         ]
+        self.good_quality = [4098,14338]
+        
+        self.__read(t0,t1,fACE=fACE)
+
+    def __read(self, t0,t1,fACE=None):
+        """
+        Read the solar wind file and store the results in the self.data TimeSeries object.
+
+        Args:
+            fACE (str): Path to the solar wind data file.
+
+        Returns:
+            tuple: A tuple containing the start date, end date, ACE dates, and ACE data.
+
+        Raises:
+            Exception: If the ACE and OMNI data have different variables or different times.
+        """
+        (startDate, endDate, Adates, Adata) = self.__readAData(t0,t1,fACE=fACE)
+        (Odates, Odata) = self.__readOData(startDate,endDate)
+        (AdataArray, AhasBeenInterpolated) = self._removeBadData(Adata)
+        (OdataArray, OhasBeenInterpolated) = self._removeBadData(Odata)
+        (dates,dataArray, hasBeenInterpolated, dataOrigin) = self.__combineData(Adates,AdataArray,AhasBeenInterpolated,Odates,OdataArray,OhasBeenInterpolated,t0,t1)
+        (dataArray, hasBeenInterpolated) = self._removeBadData(dataArray,hasBeenInterpolated)
+        if self.filter:
+            (dataArray, hasBeenInterpolated) = self._coarseFilter(dataArray, hasBeenInterpolated)
+        self._storeDataDict(dates, dataArray, hasBeenInterpolated)
+        self.__appendMetaData(startDate, fACE)
+        self._appendDerivedQuantities()
+
+        
+    def __readAData(self, t0,t1,fACE=None):
+        """
+        Returns a 2D array (of strings) containing data from the file.
+        
+        TODO: Read the fmt and figure out which column is which. This would make things easier
+        and more user-friendly. However, for now, we'll just assume the file is exactly 
+        these quantities in this order.
+        """
+        
+        cdas = CdasWs()
+
+        if fACE is not None:
+            print('Retrieving solar wind data from ACE file')
+            filedata = numpy.genfromtxt(fACE)
+            ntimes = numpy.shape(filedata)[0]
+            
+            yrs = filedata[:,0]
+            doy = filedata[:,1]
+            hrs = filedata[:,2]
+            mns = filedata[:,3]
+            bx  = filedata[:,4] #nT
+            by  = filedata[:,5] #nT
+            bz  = filedata[:,6] #nT
+            vx  = filedata[:,7] #km/s
+            vy  = filedata[:,8] #km/s
+            vz  = filedata[:,9] #km/s
+            n   = filedata[:,10] #n/cc
+            T   = filedata[:,11] #K
+            xBow   = filedata[:,12] #RE
+            yBow   = filedata[:,13] #RE
+            zBow   = filedata[:,14] #RE
+            
+        else:
+            print('Retrieving OMNI propagated ACE data from OMNIWeb')
+            yrs,doy,hrs,mns,bx,by,bz,vx,vy,vz,n,T,xBow,yBow,zBow =self.__getOMNIACE(t0,t1)
+            ntimes = len(yrs)
+
+        t0w = datetime.datetime(int(yrs[0]),1,1,hour=int(hrs[0]),minute=int(mns[0])) + datetime.timedelta(int(doy[0])-1)
+        t1w = datetime.datetime(int(yrs[-1]),1,1,hour=int(hrs[-1]),minute=int(mns[-1])) + datetime.timedelta(int(doy[-1])-1)
+        t0r = t0w.strftime("%Y-%m-%dT%H:%M:%SZ")
+        t1r = t1w.strftime("%Y-%m-%dT%H:%M:%SZ")
+        
+        status,fOMNI = cdas.get_data(
+           'OMNI_HRO_1MIN',
+            ['BX_GSE','BY_GSE','BZ_GSE',
+            'Vx','Vy','Vz',
+            'proton_density','T',
+            'AE_INDEX','AL_INDEX','AU_INDEX','SYM_H',
+            'BSN_x','BSN_y','BSN_z'],
+            t0r,t1r)
+            
+        tOMNI= fOMNI['Epoch']       #datetime
+        ae   = fOMNI['AE_INDEX']    #nT
+        al   = fOMNI['AL_INDEX']    #nT
+        au   = fOMNI['AU_INDEX']    #nT
+        symh = fOMNI['SYM_H']       #nT
+        ovx  = fOMNI['Vx']          #kms
+        ovy  = fOMNI['Vy']          #kms
+        ovz  = fOMNI['Vz']          #kms
+        oxBow = fOMNI['BSN_x']      #RE
+        oyBow = fOMNI['BSN_y']      #RE
+        ozBow = fOMNI['BSN_z']      #RE
+        
+        #oxBow = oxBow*1e5/Re_cgs #km -> cm -> Re
+        #oyBow = oyBow*1e5/Re_cgs #km -> cm -> Re
+        #ozBow = ozBow*1e5/Re_cgs #km -> cm -> Re
+
+        dates = []
+        rows  = []
+        
+        for i in range(ntimes):
+            currentTime = datetime.datetime(int(yrs[i]),1,1,hour=int(hrs[i]),minute=int(mns[i])) + datetime.timedelta(int(doy[i])-1)
+            #calculating minutes from the start time
+            nMin = self._deltaMinutes(currentTime,t0)
+
+            if (xBow[i] in self.bad_data) or (yBow[i] in self.bad_data) or (zBow[i] in self.bad_data):
+                data = [nMin,bx[i],by[i],bz[i],vx[i],vy[i],vz[i],n[i],T[i],ae[i],al[i],au[i],symh[i],oxBow[i],oyBow[i],ozBow[i]]
+            else:
+                data = [nMin,bx[i],by[i],bz[i],vx[i],vy[i],vz[i],n[i],T[i],ae[i],al[i],au[i],symh[i],xBow[i],yBow[i],zBow[i]]
+
+            dates.append( currentTime )
+            rows.append( data )
+
+        return (t0r, t1r, dates, rows)
+    
+    def __readOData(self, t0r,t1r):
+        """
+        Returns a 2D array (of strings) containing data from the file.
+        
+        Args:
+            t0r (str): Start date in the format "%Y-%m-%dT%H:%M:%SZ".
+            t1r (str): End date in the format "%Y-%m-%dT%H:%M:%SZ".
+        
+        Returns:
+            tuple: A tuple containing the dates and rows of data.
+        """
+        
+        cdas = CdasWs()
+        
+        #obtain 1 minute resolution observations from OMNI dataset
+        print('Retrieving OMNI solar wind data from CDAWeb')
+        status,fh = cdas.get_data(
+           'OMNI_HRO_1MIN',
+            ['BX_GSE','BY_GSE','BZ_GSE',
+            'Vx','Vy','Vz',
+            'proton_density','T',
+            'AE_INDEX','AL_INDEX','AU_INDEX','SYM_H',
+            'BSN_x','BSN_y','BSN_z'],
+            t0r,t1r)
+        
+        #pulling variables from cdaweb        
+        time=fh['Epoch']
+        bx=fh['BX_GSE']
+        by=fh['BY_GSE']
+        bz=fh['BZ_GSE']
+        vx=fh['Vx']
+        vy=fh['Vy']
+        vz=fh['Vz']
+        n=fh['proton_density']
+        T=fh['T']
+        ae=fh['AE_INDEX']
+        al=fh['AL_INDEX']
+        au=fh['AU_INDEX']
+        symh=fh['SYM_H']
+        xBow = fh['BSN_x']       #RE
+        yBow = fh['BSN_y']       #RE
+        zBow = fh['BSN_z']       #RE
+
+        #xBow = xBow*1e5/Re_cgs #km -> cm -> Re
+        #yBow = yBow*1e5/Re_cgs #km -> cm -> Re
+        #zBow = zBow*1e5/Re_cgs #km -> cm -> Re
+
+        dates = []
+        rows = []
+        startTime = time[0]
+        self.startTime = startTime
+        for i in range(len(time)):
+          
+            #calculating minutes from the start time
+            nMin = self._deltaMinutes(time[i],startTime)
+
+            data = [nMin,bx[i],by[i],bz[i],vx[i],vy[i],vz[i],n[i],T[i],ae[i],al[i],au[i],symh[i],xBow[i],yBow[i],zBow[i]]
+
+            dates.append( time[i] )
+            rows.append( data )
+        
+
+        return (dates, rows)
+        
+    def __appendMetaData(self, date, filename):
+        """
+        Add standard metadata to the data dictionary.
+
+        Args:
+            date (str): Date of data processing.
+            filename (str): Name of the source file.
+
+        Returns:
+            None
+
+        """
+        metadata = {'Model': 'OMNIA',
+                    'Source': filename,
+                    'Date processed': datetime.datetime.now(),
+                    'Start date': self.startTime,
+                    }
+        
+        self.data.append(key='meta',
+                         name='Metadata for ACE Solar Wind file',
+                         units='n/a',
+                         data=metadata)
+        
+    def __getOMNIACE(self, t0, t1):
+        """
+        Get the OMNI propagated ACE solar wind data for the specified time range.
+
+        Args:
+            t0 (datetime): Start time.
+            t1 (datetime): End time.
+
+        Returns:
+            tuple: A tuple containing the years, days of year, hours, minutes, and solar wind data.
+        """
+        # URL to read from
+        url = f'https://spdf.gsfc.nasa.gov/pub/data/omni/high_res_omni/sc_specific/ace_min_b{t0.year}.txt'
+        # Check if the file exists and is accessible
+        try:
+            with urlopen(url) as response:
+                pass
+        except:
+            raise RuntimeError(f"OMNI ACE data for {t0.year} is missing or inaccessible.")
+
+        # Field widths from the Fortran format
+        field_widths = [
+            4, 4, 3, 3, 4, 4, 4, 7,       # I4, I4, 2I3, 2I4, F4.1, I7
+            6, 6, 6,                     # 3F6.2
+            8, 8, 8, 8, 8, 8,            # 6F8.2
+            7, 6, 8, 8,                  # I7, F6.2, 2F8.2
+            4,                           # I4
+            8, 8, 8, 8,                  # 4F8.1
+            7, 9,                        # F7.2, F9.0
+            8, 8, 8,                     # 3F8.2
+            8, 8, 8, 8,                  # 4F8.2
+            7, 7                        # 2I7
+        ]
+        columns_info = [
+            ("year",               "I4",     "Year: 1995 ... 2010"),
+            ("doy",                "I4",     "Day of year: 1 ... 365/366"),
+            ("hour",               "I3",     "Hour: 0 ... 23"),
+            ("minute",             "I3",     "Minute: 0 ... 59 (start of average)"),
+            ("npts_imf_avg",       "I4",     "# of points in IMF averages"),
+            ("pct_interp",         "I4",     "Percent interpolated (see footnote A)"),
+            ("cpmv_flag",          "F4.1",   "CP/MV Flag (see footnote A)"),
+            ("timeshift",          "I7",     "Timeshift, seconds"),
+            ("phasen_x",           "F6.2",   "Phase front normal X (GSE unit vector, X > 0)"),
+            ("phasen_y",           "F6.2",   "Phase front normal Y (GSE unit vector)"),
+            ("phasen_z",           "F6.2",   "Phase front normal Z (GSE unit vector)"),
+            ("b_scalar",           "F8.2",   "Scalar B (nT)"),
+            ("bx_gse",             "F8.2",   "Bx (nT) in GSE"),
+            ("by_gse",             "F8.2",   "By (nT) in GSE"),
+            ("bz_gse",             "F8.2",   "Bz (nT) in GSE"),
+            ("by_gsm",             "F8.2",   "By (nT) in GSM"),
+            ("bz_gsm",             "F8.2",   "Bz (nT) in GSM"),
+            ("rms_timeshift",      "I7",     "RMS of timeshift (sec)"),
+            ("rms_phasen",         "F6.2",   "RMS of phase front normal (unitless)"),
+            ("rms_b_scalar",       "F8.2",   "RMS of scalar B (nT)"),
+            ("rms_b_vector",       "F8.2",   "RMS of magnetic field vector (nT)"),
+            ("npts_plasma_avg",    "I4",     "# of points in plasma averages"),
+            ("v_flow",             "F8.1",   "Flow speed (km/s)"),
+            ("vx",                 "F8.1",   "Vx (km/s) in GSE"),
+            ("vy",                 "F8.1",   "Vy (km/s) in GSE"),
+            ("vz",                 "F8.1",   "Vz (km/s) in GSE"),
+            ("density",            "F7.2",   "Proton density (n/cc)"),
+            ("temperature",        "F9.0",   "Proton temperature (K)"),
+            ("sc_x",               "F8.2",   "Spacecraft X (GSE, Re)"),
+            ("sc_y",               "F8.2",   "Spacecraft Y (GSE, Re)"),
+            ("sc_z",               "F8.2",   "Spacecraft Z (GSE, Re)"),
+            ("target_x",           "F8.2",   "Target X (GSE, Re)"),
+            ("target_y",           "F8.2",   "Target Y (GSE, Re)"),
+            ("target_z",           "F8.2",   "Target Z (GSE, Re)"),
+            ("rms_target",         "F8.2",   "RMS of target location (Re)"),
+            ("dbot1",              "I7",     "DBOT1 (sec, see footnote C)"),
+            ("dbot2",              "I7",     "DBOT2 (sec, see footnote C)")
+        ]
+
+        # Get cumulative start and end positions for slicing
+        starts = np.cumsum([0] + field_widths[:-1])
+        ends = np.cumsum(field_widths)
+
+        # Helper function to slice line into float values
+        def parse_line(line):
+            return [float(line[start:end]) for start, end in zip(starts, ends)]
+
+        # Read and parse the data
+        with urlopen(url) as response:
+            data = [
+                parse_line(line.decode("utf-8"))
+                for line in response
+                if not line.startswith(b"#") and len(line.strip()) >= sum(field_widths)
+            ]
+
+        # Convert list of lists to NumPy array
+        data_array = np.array(data)
+        # Convert array to dictionary with column names
+        data_dict = {name: data_array[:, i] for i, (name, _, _) in enumerate(columns_info)}
+        column_docs = {name: comment for name, _, comment in columns_info}
+
+         # Extract time components
+        years = data_dict["year"].astype(int)
+        doys  = data_dict["doy"].astype(int)
+        hours = data_dict["hour"].astype(int)
+        mins  = data_dict["minute"].astype(int)
+
+        # Convert to datetime objects (vectorized)
+        datetimes = np.array([
+            datetime.datetime(year, 1, 1) + datetime.timedelta(days=int(doy - 1),hours=int(hr), minutes=int(mn))
+            for year, doy, hr, mn in zip(years, doys, hours, mins)
+        ])
+
+        # Boolean mask
+        mask = (datetimes >= t0) & (datetimes <= t1)
+
+        return (data_dict['year'][mask],data_dict['doy'][mask],data_dict['hour'][mask],data_dict['minute'][mask],
+                data_dict['bx_gse'][mask],data_dict['by_gse'][mask],data_dict['bz_gse'][mask],
+                data_dict['vx'][mask],data_dict['vy'][mask],data_dict['vz'][mask],data_dict['density'][mask],data_dict['temperature'][mask],
+                data_dict['target_x'][mask],data_dict['target_y'][mask],data_dict['target_z'][mask])
+       
+    def __combineData(self,Adates,AdataArray,AhasBeenInterpolated,Odates,OdataArray,OhasBeenInterpolated,t0,t1):
+        """
+        This method combines the A data with the O data.
+        Starting with the OMNI data, if there is a window of consecutive missing data
+        of size windowsize, then use the A data to fill in the missing values (if the A data is good).
+        
+        Returns:
+            tuple: A tuple containing the combined dates, dataArray, hasBeenInterpolated, and dataOrigin.
+        """
+        
+        nvarA = len(AdataArray[0])
+        nvarO = len(OdataArray[0])
+        ntimesA = len(AdataArray[:,0])
+        ntimesO = len(OdataArray[:,0])
+        windowsize = self.windowsize
+        
+        if (nvarA != nvarO): raise Exception("Error: A and O have different vars")
+        if (ntimesA != ntimesO): raise Exception("Error: A and O have different times")
+        dates = Adates
+        hasBeenInterpolated = OhasBeenInterpolated
+        dataArray = OdataArray
+        dataOrigin = numpy.empty(numpy.shape(hasBeenInterpolated)) #0 is interpolated. 1 is OMNI, 2 is ACE
+        
+        halfwindow = int((windowsize-1)/2)
+        for varIdx in range(1,nvarO):
+            for curIndex,row in enumerate(AdataArray):
+                if OhasBeenInterpolated[curIndex,varIdx-1]:
+                    # Replace only if the whole window is missing data
+                    if (OhasBeenInterpolated[curIndex-halfwindow:curIndex+halfwindow,varIdx-1].all() or OhasBeenInterpolated[curIndex:min(curIndex+windowsize,ntimesO),varIdx-1].all() or OhasBeenInterpolated[max(0,curIndex-windowsize+1):curIndex+1,varIdx-1].all()):
+                        #Check if A is interpolated
+                        if not AhasBeenInterpolated[curIndex,varIdx-1]:
+                            dataArray[curIndex,varIdx] = row[varIdx]
+                            dataArray[curIndex,-3:] = row[-3:]
+                            # Use A if A was not interpolated
+                            dataOrigin[curIndex,varIdx-1] = 2
+                            dataOrigin[curIndex,-3:] = 2
+                            hasBeenInterpolated[curIndex,varIdx-1] = False
+                            hasBeenInterpolated[curIndex,-3:] = False
+                        else:
+                            # use the already interpolated value if A was bad
+                            dataOrigin[curIndex,varIdx-1] = 0
+                            # let's set it to a bad value so it reinterpolates
+                            dataArray[curIndex,varIdx] = -1e31
+                    else:
+                        # use original OMNI if no interp
+                        dataOrigin[curIndex,varIdx-1] = 0
+                        # let's set it to a bad value so it reinterpolates
+                        dataArray[curIndex,varIdx] = -1e31
+                else:
+                    # use original OMNI if no interp
+                    dataOrigin[curIndex,varIdx-1] = 1
+
+        # Make sure dates is a NumPy array
+        dates = np.array(dates)
+        
+        # Create a boolean mask
+        mask = (dates >= t0) & (dates <= t1)
+
+        # Apply mask to all arrays
+        dates_filtered = dates[mask]
+        dataArray_filtered = dataArray[mask,...]
+        hasBeenInterpolated_filtered = hasBeenInterpolated[mask,...]
+        dataOrigin_filtered = dataOrigin[mask,...]
+
+        return (dates_filtered,dataArray_filtered, hasBeenInterpolated_filtered, dataOrigin_filtered)
+
 def main():
     import doctest
     doctest.testmod()

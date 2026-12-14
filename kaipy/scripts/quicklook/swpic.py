@@ -88,7 +88,6 @@ def main():
 		utall.append(datetime.datetime.strptime(UTall[n].decode('utf-8'),t0Fmt))
 	
 	# pulling the solar wind values from the table
-	varlist = kh5.getRootVars(swIn)
 	D = kh5.PullVar(swIn,"D")
 	Vx = kh5.PullVar(swIn,"Vx")
 	Vy = kh5.PullVar(swIn,"Vy")
@@ -99,12 +98,8 @@ def main():
 	Temp = kh5.PullVar(swIn,"Temp")
 	Tsec = kh5.PullVar(swIn,"T")
 	SYMH = kh5.PullVar(swIn,"symh")
-	if ('Interped' in varlist):
-		pltInterp = kh5.PullVar(swIn,"Interped")
-	else:
-		pltInterp = 0*D
 	doEps = False
-	swBCplots.swQuickPlot(UTall,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,pltInterp,fOut,doEps=doEps,doTrim=doTrim,t0fmt=t0Fmt)
+	swBCplots.swQuickPlot(UTall,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,fOut,doEps=doEps,doTrim=doTrim,t0fmt=t0Fmt)
 
 
 if __name__ == "__main__":

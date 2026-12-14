@@ -745,6 +745,22 @@
 			"CoordSys" : "GSM"
 		}
 	},
+	"ARASE" : {
+		"Ephem" : {
+			"Id" : "ERG_ORB_L2",
+			"Data" : "pos_gsm",
+			"CoordSys" : "GSM"
+		},
+		"MagneticField" : {
+			"Id" : "ERG_MGF_L2_8SEC",
+			"Data" : "mag_8sec_gsm",
+			"CoordSys" : "GSM"
+		},
+		"_testing" : {
+			"t0" : "2018-08-26T00:00:00Z",
+			"t1" : "2018-08-27T00:00:00Z"
+		}
+	},
 	"MMS4" : {
 		"Ephem" : {
 			"Id" : "MMS4_FGM_SRVY_L2",

@@ -1,6 +1,14 @@
 SolarWind package
 ================================================
 
+kaipy.solarWind.ARTEMIS module
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. automodule:: kaipy.solarWind.ARTEMIS
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 kaipy.solarWind.OMNI module
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -50,7 +50,7 @@ Conda Installation
 Creating Environment
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Create python environment.  We support using python 3.10 through python 3.12.
+Create python environment.  We support using python 3.10 through python 3.14.
 
 .. note::
 

@@ -212,12 +212,15 @@ def MultiPlotN(varDicts, Xname, variables, colors = [], legendLabels=[]):
     if legendLabels:
         plt.legend(legendLabels, loc='best')
 
-def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
+def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,fname,
                 xBS=None,yBS=None,zBS=None,
                 t0fmt='%Y-%m-%d %H:%M:%S',
                 utfmt='%H:%M\n%Y-%m%d',
                 title="Solar Wind",
-                doTrim=True,doEps=False,returnAxs=False):
+                doTrim=True,doEps=False,returnAxs=False,lowMachShade=None,spacecraftShade=None,
+                spacecraftNames=None,
+                interpN=None,interpT=None,interpDynP=None,interpV=None,interpB=None,
+                interpSymH=None):
     """
     Plot solar wind parameters over a specified time period.
 
@@ -232,7 +235,6 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
         By (array-like): Array of solar wind magnetic field values in the y-direction.
         Bz (array-like): Array of solar wind magnetic field values in the z-direction.
         SYMH (array-like): Array of SYM/H values.
-        interped (array-like): Array indicating whether the data is interpolated or not.
         fname (str): File name to save the plot.
         xBS (array-like, optional): Array of Bow Shock position values in the x-direction.
         yBS (array-like, optional): Array of Bow Shock position values in the y-direction.
@@ -243,6 +245,23 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
         doTrim (bool, optional): Whether to trim the plot or not.
         doEps (bool, optional): Whether to save the plot in EPS format or not.
         returnAxs (bool, optional): Whether to return the axes objects or not.
+        lowMachShade (array-like, optional): Boolean array indicating low Mach number regions to shade red.
+        spacecraftShade (array-like, optional): Integer array indicating which spacecraft was used at each time point. Shades the bowshock panel with different colors per spacecraft. Only applied if xBS is provided.
+        spacecraftNames (dict, optional): Maps spacecraft/source id (as used in spacecraftShade) to a
+            display name for the legend, e.g. {1: 'ARTEMIS P1', 3: 'MMS ion'}. IDs missing from the
+            dict (or if the dict itself is None) fall back to a generic "Spacecraft {id}" label.
+        interpN, interpT, interpDynP, interpV, interpB, interpSymH (array-like, optional):
+            Boolean arrays indicating which timestamps to shade as interpolated, one per panel
+            (density, temperature, dynamic pressure, velocity, field, SYM/H). Each panel is
+            shaded only by the flag(s) relevant to what it actually plots -- e.g. a bad Bx
+            sample shades only the B panel (and, since it feeds the derived dynamic pressure,
+            may also be folded into interpDynP by the caller), not the unrelated density or
+            SYM/H panels. Panels backed by three components (V, B) are expected to already be
+            OR'd across their components by the caller before being passed in here. None (the
+            default) means no shading for that panel. There is no interpolation shading for the
+            bowshock panel -- it already shades by spacecraft/instrument source, and that
+            shading's OMNI color is visually indistinguishable from the plain interpolation
+            shade, so the two would just be confused for one another.
 
     Returns:
         axDict (dict): Dictionary containing the axes objects if returnAxs is True.
@@ -295,7 +314,10 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
     kv.SetAxLabs(ax11,"","n [cm^-3]",doBot=True,doLeft=True)
     ax11.set_ylim(np.min(D)-0.05*Dlim,np.max(D)+0.05*Dlim)
     ax11.tick_params(axis="x",direction="in")
-    ax11.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax11.get_xaxis_transform())
+    if interpN is not None:
+        ax11.fill_between(utall, 0, 1, where=interpN, alpha=0.4, transform=ax11.get_xaxis_transform())
+    if lowMachShade is not None:
+        ax11.fill_between(utall, 0, 1, where=lowMachShade, alpha=0.3, color='red', transform=ax11.get_xaxis_transform())
     plt.setp(ax11.get_xticklabels(),visible=False)
     ax11.legend(ncol=len(smlabel), bbox_to_anchor=(0.5,1),loc='lower center', fontsize='small')
     
@@ -303,14 +325,20 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
     ax21.plot(utall,Temp*TScl,color=clrs[3])
     kv.SetAxLabs(ax21,"","T [MK]",doBot=True,doLeft=False)
     ax21.tick_params(axis="x",direction="in")
-    ax21.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax21.get_xaxis_transform())
+    if interpT is not None:
+        ax21.fill_between(utall, 0, 1, where=interpT, alpha=0.4, transform=ax21.get_xaxis_transform())
+    if lowMachShade is not None:
+        ax21.fill_between(utall, 0, 1, where=lowMachShade, alpha=0.3, color='red', transform=ax21.get_xaxis_transform())
     plt.setp(ax21.get_xticklabels(),visible=False)
     
     ax31.plot(utall,Pram,color=clrs[3])
     ax31.xaxis_date()
     kv.SetAxLabs(ax31,"","Dynamic P [nPa]",doBot=True,doLeft=True)
     ax31.tick_params(axis="x",direction="in")
-    ax31.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax31.get_xaxis_transform())
+    if interpDynP is not None:
+        ax31.fill_between(utall, 0, 1, where=interpDynP, alpha=0.4, transform=ax31.get_xaxis_transform())
+    if lowMachShade is not None:
+        ax31.fill_between(utall, 0, 1, where=lowMachShade, alpha=0.3, color='red', transform=ax31.get_xaxis_transform())
     plt.setp(ax31.get_xticklabels(),visible=False)
     
     vScl = 1.0e-3
@@ -321,7 +349,8 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
     secax12.set_ylabel('Vy,z [km/s]')
     kv.SetAxLabs(ax12,"","Vx [km/s]",doBot=True,doLeft=True)
     ax12.tick_params(axis="x",direction="in")
-    ax12.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax12.get_xaxis_transform())
+    if interpV is not None:
+        ax12.fill_between(utall, 0, 1, where=interpV, alpha=0.4, transform=ax12.get_xaxis_transform())
     plt.setp(ax12.get_xticklabels(),visible=False)
     
     ax22.plot(utall,Bx,color=clrs[0],linewidth=0.95)
@@ -330,7 +359,8 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
     ax22.axhline(y=0.0, color='black', linestyle='--',alpha=0.6,linewidth=0.9)
     kv.SetAxLabs(ax22,"","B [nT]",doBot=True,doLeft=False)
     ax22.tick_params(axis="x",direction="in")
-    ax22.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax22.get_xaxis_transform())
+    if interpB is not None:
+        ax22.fill_between(utall, 0, 1, where=interpB, alpha=0.4, transform=ax22.get_xaxis_transform())
     plt.setp(ax22.get_xticklabels(),visible=False)
     
     if xBS is not None:
@@ -340,12 +370,39 @@ def swQuickPlot(UT,D,Temp,Vx,Vy,Vz,Bx,By,Bz,SYMH,interped,fname,
         ax41.axhline(y=0.0, color='black', linestyle='--',alpha=0.6,linewidth=0.9)
         kv.SetAxLabs(ax41,"","BowS [RE]",doBot=True,doLeft=False)
         ax41.tick_params(axis="x",direction="in")
-        ax41.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax41.get_xaxis_transform())
+
+        # No interpolated-data shading here -- this panel already shades by spacecraft/
+        # instrument source (below), and that shading's OMNI color is visually
+        # indistinguishable from the plain interpolation-shade color, so overlaying both
+        # just reads as "OMNI" whether or not the point was actually interpolated.
+
+        # Shade based on which spacecraft/instrument was used (for multi-source obs)
+        if spacecraftShade is not None:
+            spacecraftShade = np.asarray(spacecraftShade)
+            # Generalized for any number of sources
+            finite_mask = np.isfinite(spacecraftShade)
+            unique_scs = np.unique(np.rint(spacecraftShade[finite_mask]).astype(int))
+            # Colors indexed by source ID (1-based); up to 6 distinct sources supported.
+            sc_colors = ['#f6bd60', '#84a59d', '#f28482', '#6d597a', '#4ea8de', '#90be6d']
+
+            for sc_id in unique_scs:
+                sc_id = int(sc_id)
+                if sc_id > 0 and sc_id <= len(sc_colors):
+                    label = spacecraftNames.get(sc_id, f'Spacecraft {sc_id}') if spacecraftNames else f'Spacecraft {sc_id}'
+                    mask = np.rint(spacecraftShade).astype(int) == sc_id
+                    ax41.fill_between(utall, 0, 1, where=mask, alpha=0.45, color=sc_colors[sc_id-1],
+                                     transform=ax41.get_xaxis_transform(), label=label, zorder=0.5)
+
+            # Add legend for spacecraft IDs shown in shading.
+            if np.any((unique_scs > 0) & (unique_scs <= len(sc_colors))):
+                ax41.legend(loc='upper left', fontsize=8, framealpha=0.9)
+        
         plt.setp(ax41.get_xticklabels(),visible=False)
 
     ax32.plot(utall,SYMH,color=clrs[3])
     ax32.axhline(y=0.0, color='black', linestyle='--',alpha=0.6,linewidth=0.9)
-    ax32.fill_between(utall, 0, 1, where=interped, alpha=0.4, transform=ax32.get_xaxis_transform())
+    if interpSymH is not None:
+        ax32.fill_between(utall, 0, 1, where=interpSymH, alpha=0.4, transform=ax32.get_xaxis_transform())
     ax32.xaxis_date()
     xfmt = dates.DateFormatter(utfmt)
     ax32.xaxis.set_major_formatter(xfmt)

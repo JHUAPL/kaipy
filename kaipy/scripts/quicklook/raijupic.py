@@ -5,6 +5,7 @@ import os
 import argparse
 import sys
 import datetime
+import logging
 
 # Import supplemental modules.
 import h5py as h5
@@ -14,8 +15,16 @@ import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 import cmasher as cmr
 import tqdm
-from functools import partial
-from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import Pool
+import multiprocessing
+
+# eqBnds below is intentionally not square (e.g. [-15,10,-10,10]), which
+# combined with plotXYMin's equal-aspect/adjustable='datalim' axis setup
+# always requires matplotlib to widen one of the requested limits to keep
+# a 1:1 aspect ratio. That's expected/harmless (the plotted view is still
+# correct), but matplotlib logs it via its own logger rather than
+# `warnings.warn`, so it isn't suppressible via warnings.filterwarnings.
+logging.getLogger('matplotlib.axes._base').setLevel(logging.ERROR)
 
 # Import project-specific modules.
 import kaipy.kaiTools as kt
@@ -26,6 +35,7 @@ import kaipy.gamera.magsphere as msph
 import kaipy.gamera.msphViz as mviz
 import kaipy.raiju.raijuUtils as ru
 import kaipy.raiju.raijuViz as rv
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus_for_grid, imap_unordered_with_timeout
 
 
 # Program constants and defaults
@@ -35,7 +45,7 @@ description = """Creates simple multi-panel RAIJU figure MAGE run.
 
 # Default identifier for results to read.
 default_runid = "msphere"
-default_vidOut = "qkRaijuVid"
+default_vidOut = "raijuVid"
 default_step = -1
 default_ut = -1
 default_nStride = 10
@@ -46,6 +56,10 @@ domain_opts = ["ACTIVE", "BUFFER"]
 default_domain="BUFFER"
 projection_opts = ["xy", "sph"]
 default_projection="sph"
+default_pmax_p = 100
+default_pmin_p = 0.5
+default_pmax_e = 30
+default_pmin_e = 0.5
 
 def get_bVol_dipole(f5):
     colats = ru.getVar(f5,'X')  # [rad]
@@ -104,7 +118,7 @@ def create_command_line_parser():
         help="Domain to include (always includes active) (default: %(default)s)"
     )
     parser.add_argument(
-        '-proj', choices=projection_opts, default=default_projection,
+        '-proj', '-p', dest='proj', choices=projection_opts, default=default_projection,
         help="Projection to equator (default: %(default)s)"
     )
     parser.add_argument(
@@ -132,6 +146,22 @@ def create_command_line_parser():
         help="Optimize plots for this specific run (default: %(default)s)"
     )
     parser.add_argument(
+        '-pmax', type=float, metavar="nPa", default=default_pmax_p,
+        help="Max pressure for proton plot (default: %(default)s)"
+    )
+    parser.add_argument(
+        '-pmin', type=float, metavar="nPa", default=default_pmin_p,
+        help="Min pressure for proton plot (default: %(default)s)"
+    )
+    parser.add_argument(
+        '-pmax_e', type=float, metavar="nPa", default=default_pmax_e,
+        help="Max pressure for electron plot (default: %(default)s)"
+    )
+    parser.add_argument(
+        '-pmin_e', type=float, metavar="nPa", default=default_pmin_e,
+        help="Min pressure for electron plot (default: %(default)s)"
+    )
+    parser.add_argument(
         '--ncpus', type=int, default=default_ncpus,
         help="Number of threads for parallel vid (default: %(default)s)"
     )
@@ -145,8 +175,8 @@ def genMomentNorms(raiI, config):
     Has default but will use run maxes if config['doRunOpt']=T
     """
     # Defaults
-    config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 100, doLog=False)
-    config['norm_pressProton'] = kv.genNorm(0.5e-1, 100, doLog=False)
+    config['norm_pressEle'   ] = kv.genNorm(config['pmin_e'], config['pmax_e'], doLog=True)
+    config['norm_pressProton'] = kv.genNorm(config['pmin_p'], config['pmax_p'], doLog=True)
 
     if config['doRunOpt']:
         if config['doVerbose']: print("Finding max density and pressures")
@@ -155,8 +185,8 @@ def genMomentNorms(raiI, config):
             return  # Older run, doesn't have max moment info. Stick with defaults
         spcIdx_p = ru.spcIdx(raiI.species, ru.flavs_s['HOTP'])
         spcIdx_e = ru.spcIdx(raiI.species, ru.flavs_s['HOTE'])
-        config['norm_pressEle'   ] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_e], doLog=False)
-        config['norm_pressProton'] = kv.genNorm(0.5e-1, 0.95*maxPress[spcIdx_p], doLog=False)
+        config['norm_pressEle'   ] = kv.genNorm(config['pmin_e'], 0.95*maxPress[spcIdx_e], doLog=True)
+        config['norm_pressProton'] = kv.genNorm(config['pmin_p'], 0.95*maxPress[spcIdx_p], doLog=True)
 
 
 def plot_frame(pairs,varDict, config):
@@ -198,7 +228,7 @@ def plot_frame(pairs,varDict, config):
     norm_dBz = kv.genNorm(mviz.dbMax)
     norm_ent  = kv.genNorm(1e-4,0.3,doLog=False)
     norm_wimag = kv.genNorm(0,1,doLog=False)
-    norm_srcDT = kv.genNorm(5, 40, doLog=False)
+    norm_srcDT = kv.genNorm(5, 80, doLog=False)
     norm_Tb = kv.genNorm(0,180,doLog=False)
 
     cmap_diff = 'RdBu_r'
@@ -209,8 +239,6 @@ def plot_frame(pairs,varDict, config):
     cmap_ent = 'terrain'
     cmap_temp = cmr.ember
     cmap_psphDen = cmr.nuclear
-
-    tickIn_pad = -15
 
     nRows = 4
     nCols = 4
@@ -273,20 +301,21 @@ def plot_frame(pairs,varDict, config):
 
         xmin = ru.getVar(s5,'xmin')
         ymin = ru.getVar(s5,'ymin')
-        xmincc = kt.to_center2D(xmin)
-        ymincc = kt.to_center2D(ymin)
 
         if config['projection']=='xy':
             xmin_plot = xmin
             ymin_plot = ymin
-            xmincc_plot = xmincc
-            ymincc_plot = ymincc
+            xmincc_plot = kt.to_center2D(xmin)
+            ymincc_plot = kt.to_center2D(ymin)
         elif config['projection']=="sph":
             zmin = ru.getVar(s5,'zmin')
             rmin = np.sqrt(xmin**2 + ymin**2)
-            rad = np.linalg.norm(np.array((xmin, ymin, zmin)), axis=0)
-            xmin_plot = np.ma.masked_where(rmin == 0, xmin*rad/rmin)
-            ymin_plot = np.ma.masked_where(rmin == 0, ymin*rad/rmin)
+            rad = np.sqrt(rmin**2 + zmin**2)
+            #xmin_plot = np.ma.masked_where(rmin == 0, xmin*rad/rmin)
+            #ymin_plot = np.ma.masked_where(rmin == 0, ymin*rad/rmin)
+            rmin[rmin==0] = 1
+            xmin_plot = xmin*rad/rmin
+            ymin_plot = ymin*rad/rmin
             xmincc_plot = kt.to_center2D(xmin_plot)
             ymincc_plot = kt.to_center2D(ymin_plot)
 
@@ -295,18 +324,22 @@ def plot_frame(pairs,varDict, config):
         active = ru.getVar(s5,'active')
         if config['domain'] == "ACTIVE":
             mask_cc = active != ru.domain['ACTIVE']
-            mask_grid = ru.getMask_cornerByCellCondition(s5, active == ru.domain['ACTIVE'])
+            mask_grid = ru.getMask_cornerByCellCondition(active == ru.domain['ACTIVE'])
         elif config['domain'] == "BUFFER":
             mask_cc = active == ru.domain['INACTIVE']
-            mask_grid = ru.getMask_cornerByCellCondition(s5, active != ru.domain['INACTIVE'])
+            mask_grid = ru.getMask_cornerByCellCondition(active != ru.domain['INACTIVE'])
         mask_corner = topo==ru.topo['OPEN']
         press_all = ru.getVar(s5,'Pressure',mask=mask_cc,broadcast_dims=(2,))
         den_all   = ru.getVar(s5,'Density'  ,mask=mask_cc,broadcast_dims=(2,))
-        tBounce = ru.getVar(s5,'Tbounce',mask=mask_cc)
         vaFrac  = ru.getVar(s5,'vaFrac',mask=mask_corner)
-        pstd_rc  = ru.getVar(s5,'Pstd_in',mask=mask_cc,broadcast_dims=(2,))[:,:,0]
-        bMin  = ru.getVar(s5,'bminZ',mask=mask_corner)
         bVol    = ru.getVar(s5,'bVol'   ,mask=mask_corner)
+        # vaFrac/bVol are corner-shaped (like xmin/ymin), but plotXYMin's
+        # pcolormesh needs its var one cell-size smaller than xmin/ymin to
+        # recognize them as explicit cell edges; passing an equal-shape var
+        # instead makes it infer edges from these (non-monotonic, curvilinear
+        # bmin-footpoint) coordinates treated as cell centers, which triggers
+        # a matplotlib warning and is a less robust edge computation.
+        vaFrac_cc = kt.to_center2D(vaFrac)
         bVol_cc = kt.to_center2D(bVol)
 
         pot_corot = ru.getVar(s5, 'pot_corot', mask=mask_corner)
@@ -331,7 +364,7 @@ def plot_frame(pairs,varDict, config):
         temp_e = np.ma.masked_where(tempMask_e, 6.25*press_e/den_e)
 
         def plotActiveContour(ax):
-            ax.contour(xmincc_plot,ymincc_plot,active,levels=[0.5],colors='orange', linewidth=0.8, alpha=0.75)
+            ax.contour(xmincc_plot,ymincc_plot,active,levels=[0.5],colors='orange', linewidths=0.8, alpha=0.75)
 
 
         axCol = axs[0]
@@ -360,19 +393,20 @@ def plot_frame(pairs,varDict, config):
         plotActiveContour(axCol[2])
 
         axCol = axs[3]
+
         if config['doGam'] and doGam_step:
-            Bz = mviz.PlotEqB(gampp, iUT_gam, eqBnds, axCol[1], AxCB=None, doDeco=False, doBz=False)
+            Bz = mviz.PlotEqB(gampp, iUT_gam, eqBnds, axCol[1], AxCB=None, doDeco=False, doBz=False, doVerb=False)
             kv.addEarth2D(ax=axCol[1])
             axCol[1].grid(alpha=0.25)
 
-            srcDT = gampp.EggSlice("SrcDT", iUT_gam, doEq=True)
+            srcDT = gampp.EggSlice("SrcDT", iUT_gam, doEq=True, doVerb=False)
             axCol[2].pcolormesh(gampp.xxi, gampp.yyi, srcDT, cmap=cmap_srcDT, norm=norm_srcDT)
             kv.addEarth2D(ax=axCol[2])
             kv.SetAx(eqBnds, axCol[2])
             axCol[2].grid(alpha=0.25)
         else:
             rv.plotXYMin(axCol[1], xmin_plot, ymin_plot, bVol_cc,norm=norm_bvol,bnds=eqBnds,cmap=cmap_bvol)
-            rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, vaFrac,norm=norm_wimag,bnds=eqBnds)
+            rv.plotXYMin(axCol[2], xmin_plot, ymin_plot, vaFrac_cc,norm=norm_wimag,bnds=eqBnds)
         lvls_bVol = np.logspace(-3,1,15)
         axCol[1].contour(xmin_plot, ymin_plot, bVol, levels=lvls_bVol, colors='green',linewidths=0.5, alpha=0.45)
         plotActiveContour(axCol[1])
@@ -396,11 +430,15 @@ def plot_frame(pairs,varDict, config):
         outdir = config['vidOut']
         kh5.CheckDirOrMake(outdir)
         fillPlots(nPlt)
-        fname = "vid.{:>04d}.png".format(iPlt)
+        fname = "raijupic.{:>04d}.png".format(iPlt)
         kv.savePic(os.path.join(outdir, fname))
 
     # Clean up
+    f5.close()
     plt.close()
+
+def plot_frame_wrapper(args_tuple):
+    return plot_frame(*args_tuple)
 
 def makeSuperPlot(varDict, config):
     """
@@ -426,16 +464,58 @@ def makeSuperPlot(varDict, config):
     frame_indices = list(range(config['nStart'], config['nPlt'], config['nStride']))
     frame_pairs = list(enumerate(frame_indices))
 
-    # Pass only necessary lightweight args
-    worker = partial(
-        plot_frame,
-        varDict=varDict,
-        config=config
-    )
-    nCPU = config.get("nCPU", os.cpu_count() or 8)
+    args_list = [((idx, frame_idx), varDict, config) for idx, frame_idx in frame_pairs]
 
-    with ProcessPoolExecutor(max_workers=nCPU) as executor:
-        list(tqdm.tqdm(executor.map(worker, frame_pairs), total=len(frame_pairs)))
+    # Cap at 2x this job's CPU affinity mask (the real allocation on
+    # whatever node it landed on -- see allocated_cpu_count's docstring).
+    # Empirically profiled on a real 5640-frame run: 2x was mildly faster
+    # than 1x (8.20 vs 7.69 it/s) and 4x showed no further benefit (7.79
+    # it/s), so 2x is kept for a little headroom rather than pushing
+    # higher. The memory-based cap is disabled for now -- re-enable
+    # (uncomment) if this causes OOM/hangs.
+    base_cpus = allocated_cpu_count()
+    ncpus = min(int(config.get("nCPU", 1)), base_cpus * 2)
+    # ncpus = estimate_safe_ncpus_for_grid(ncpus, varDict['raiI'].Ni * varDict['raiI'].Nj)
+    print('Doing multithreading on', ncpus, 'threads out of', base_cpus, 'allocated (x2 =', base_cpus * 2, ')')
+
+    with Pool(processes=ncpus, maxtasksperchild=1) as pool:
+        try:
+            for f in tqdm.tqdm(imap_unordered_with_timeout(pool, plot_frame_wrapper, args_list), total=len(args_list)):
+                f  # No need for f.result(), just iterate to trigger exceptions
+        except KeyboardInterrupt:
+            print("Interrupted by user. Terminating worker pool...")
+            pool.terminate()
+            pool.join()
+            return
+        except multiprocessing.TimeoutError:
+            print(
+                "A worker did not return a result in time -- it was likely "
+                "killed (e.g. out of memory) partway through a frame. Try "
+                "again with a lower -ncpus. Terminating worker pool..."
+            )
+            pool.terminate()
+            pool.join()
+            raise
+        except RuntimeError as e:
+            # Python 3.12 can raise this while unwinding multiprocessing
+            # iterator state during Ctrl-C.
+            if str(e) == 'release unlocked lock':
+                print("Interrupted during pool shutdown. Worker pool terminated.")
+                pool.terminate()
+                pool.join()
+                return
+            print(f"Runtime error in worker process: {e}")
+            pool.terminate()
+            pool.join()
+            raise
+        except Exception as e:
+            print(f"Error in worker process: {e}")
+            pool.terminate()
+            pool.join()
+            raise
+        pool.terminate()
+
+    print("Done making all the images.")
 
 def main():
     """Main function to run the script."""
@@ -457,6 +537,10 @@ def main():
         "nCPU"       : args.ncpus,
         "nStart"     : args.ns,
         "doRunOpt"   : args.runopt,
+        "pmax_p"     : args.pmax,
+        "pmin_p"     : args.pmin,
+        "pmax_e"     : args.pmax_e,
+        "pmin_e"     : args.pmin_e,
     }
     print(config)
 

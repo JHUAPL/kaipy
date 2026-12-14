@@ -6,6 +6,7 @@ from operator import sub
 
 # Third-party modules
 import h5py
+import shutil
 import numpy as np
 from PIL import Image
 import matplotlib as mpl
@@ -15,7 +16,6 @@ from matplotlib.colors import Normalize
 from matplotlib.colors import SymLogNorm
 from matplotlib.patches import Wedge
 from matplotlib import ticker
-import shutil
 
 # Kaipy modules
 from kaipy.kdefs import *
@@ -86,7 +86,6 @@ from kaipy.kdefs import *
 
 #---------------------------------
 #Matplotlib helpers
-
 
 def SetAx(xyBds=[-1, 1, -1, 1], ax=None, Adj='box'):
     """Set axis plot bounds and aspect ratio.
@@ -258,40 +257,61 @@ from PIL import Image, ImageChops
 # Wrapper to save (and trim) figure
 def savePic(fOut, dpiQ=300, doTrim=True, bLenX=20, bLenY=None, doClose=False, doEps=False, saveFigure=None):
     """
-    Save a matplotlib figure to a file.
-
-    Parameters:
-        fOut (str): The output file path.
-        dpiQ (int): The resolution of the saved figure in dots per inch (default: 300).
-        doTrim (bool): Whether to trim the saved figure (default: True).
-        bLenX (int): The length of the x-axis trim boundary (default: 20).
-        bLenY (int): The length of the y-axis trim boundary (default: None).
-        doClose (bool): Whether to close all figures after saving (default: False).
-        doEps (bool): Whether to save the figure in EPS format (default: False).
-        saveFigure (matplotlib figure): A predefined figure to plot into (default: None).
-
-    Returns:
-        Image File saved to disk.
+    Optimized savePic that uses Matplotlib's native tight-bbox engine to 
+    eliminate ImageMagick file-locking race conditions.
     """
+    # Use 'tight' bounding box if trimming is requested to eliminate trimFig
+    bbox = 'tight' if doTrim else None
+    pad = 0.1 if doTrim else 0.0
+
     if doEps:
         if saveFigure is None:
-            plt.savefig(fOut, dpi=dpiQ, format='eps')
+            plt.savefig(fOut, dpi=dpiQ, format='eps', bbox_inches=bbox, pad_inches=pad)
         else:
-            saveFigure.savefig(fOut, dpi=dpiQ, format='eps')
+            saveFigure.savefig(fOut, dpi=dpiQ, format='eps', bbox_inches=bbox, pad_inches=pad)
     else:
         if saveFigure is None:
-            plt.savefig(fOut, dpi=dpiQ)
+            plt.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
         else:
-            saveFigure.savefig(fOut, dpi=dpiQ)
-
-        if doTrim:
-            trimFig(fOut, bLenX, bLenY)
+            saveFigure.savefig(fOut, dpi=dpiQ, bbox_inches=bbox, pad_inches=pad)
+        #'tight' bbox output size depends on content, so dimensions can come
+        #out odd. Video encoders (libx264/yuv420p) require even width/height,
+        #so enforce even sizing here (trimFig isn't called in this path).
+        forceEvenSize(fOut)
 
     if doClose:
         if saveFigure is None:
             plt.close('all')
         else:
             plt.close(saveFigure)
+
+
+def forceEvenSize(fName):
+    """
+    Ensure a raster image has even pixel dimensions (required by video encoders
+    such as libx264 with yuv420p). Crops one pixel from the right and/or bottom
+    when the width and/or height is odd.
+
+    Parameters:
+        fName (str): The file name of the image.
+
+    Returns:
+        None. Image file is re-saved in place if it needed resizing.
+    """
+    try:
+        with Image.open(fName) as img:
+            Nx, Ny = img.size
+            if (Nx % 2) == 0 and (Ny % 2) == 0:
+                return
+            Nxe = Nx - (Nx % 2)
+            Nye = Ny - (Ny % 2)
+            if Nxe < 1 or Nye < 1:
+                return
+            imgOut = img.crop((0, 0, Nxe, Nye))
+            imgOut.save(fName)
+    except Exception:
+        #Not a raster image (or unreadable) - nothing to do
+        pass
 
 
 # PIL-only whitespace trimming
@@ -402,6 +422,7 @@ def ShaveY(fName):
         if Ny > 1:
             img = img.crop((0, 0, Nx, Ny - 1))
             img.save(fName)
+
 #---------------------------------
 #Create colorbar with specified midpoint (grabbed from stack overflow)
 class MidpointNormalize(Normalize):
@@ -636,6 +657,10 @@ def compPlot(plotname, scId, data):
     if 'Velocity' in keys:
         numPlots += 3
         variables_to_plot.append('Velocity')
+
+    if 0 == numPlots:
+        print(f"{scId}: no comparable observed variables in data, skipping compPlot")
+        return
 
     figsize = (10, 10)
     fig = plt.figure(figsize=figsize)

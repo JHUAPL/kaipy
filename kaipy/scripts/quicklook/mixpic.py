@@ -3,8 +3,6 @@
 
 """Create north and south REMIX plots.
 
-Create north and south REMIX plots.
-
 Author
 ------
 Kareem Sorathia (kareem.sorathia@jhuapl.edu)
@@ -38,15 +36,15 @@ import os
 
 # Import supplemental modules.
 from astropy.time import Time
-# import numpy as np
 import matplotlib as mpl
 import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 import numpy as np
 import h5py as h5
+import tqdm
 from alive_progress import alive_it
 from multiprocessing import Pool
-from psutil import cpu_count
+import multiprocessing
 
 # Import project-specific modules.
 import kaipy.cdaweb_utils as cdaweb_utils
@@ -55,6 +53,7 @@ import kaipy.kaiTools as ktools
 import kaipy.remix.remix as remix
 import kaipy.kaiViz as kv
 import kaipy.kdefs as kd
+from kaipy.scripts.quicklook._mp_utils import allocated_cpu_count, estimate_safe_ncpus, imap_unordered_with_timeout
 
 
 # Program constants and defaults
@@ -149,10 +148,14 @@ def create_command_line_parser():
         '--coord', type=str, metavar="coord", default=default_coord,
         help="Coordinate system to use (default: %(default)s)"
     )
+    parser.add_argument(
+        '--precip', action='store_true', default=False,
+        help="Plot precipitation parameters (default: %(default)s)"
+    )
     return parser
 
-
 def makePlot(i, remixFile, nStp, args, varDict):
+    #i, remixFile, nStp, args, varDict = args_tuple
     debug = args.debug
     runid = args.id
     do_nflux = args.nflux
@@ -166,6 +169,7 @@ def makePlot(i, remixFile, nStp, args, varDict):
     do_overwrite = args.overwrite
     do_hash = not args.nohash
     ncpus = args.ncpus
+    precip = args.precip
 
     # Extract missing variables from varDict
     branch = varDict.get('branch', 'unknown')
@@ -181,17 +185,18 @@ def makePlot(i, remixFile, nStp, args, varDict):
     #foundT = T[idxStp]
     if debug:
         print("foundT = %s" % foundT)
-    print('Found time:', Time(foundT, format='mjd').iso)
+    #print('Found time:', Time(foundT, format='mjd').iso)
     utS = ktools.MJD2UT(foundT)
     if debug:
         print("utS = %s" % utS)
 
     # If both N and S files exist, skip it
     if do_vid:
-        filenameN = "{}.{:0>{n}d}.png".format("remix_n", i, n=n_pad)
+        prefix = "precip_" if precip else "remix_"
+        filenameN = "{}.{:0>{n}d}.png".format(prefix+"n", i, n=n_pad)
         outPathN = os.path.join(outDir, filenameN)
-        filenameS = "{}.{:0>{n}d}.png".format("remix_s", i, n=n_pad)
-        outPathS = os.path.join(outDir, filenameN)
+        filenameS = "{}.{:0>{n}d}.png".format(prefix+"s", i, n=n_pad)
+        outPathS = os.path.join(outDir, filenameS)
         if not do_overwrite and os.path.exists(outPathN) and os.path.exists(outPathS):
             return
 
@@ -208,10 +213,16 @@ def makePlot(i, remixFile, nStp, args, varDict):
             hemi = 's'
 
         if do_vid:
-            filename = "{}.{:0>{n}d}.png".format("remix_"+hemi, i, n=n_pad)
+            if precip:
+                filename = "{}.{:0>{n}d}.png".format("precip_"+hemi, i, n=n_pad)
+            else:
+                filename = "{}.{:0>{n}d}.png".format("remix_"+hemi, i, n=n_pad)
             outPath = os.path.join(outDir, filename)
         else:
-            outPath = "remix_"+hemi+".png"
+            if precip:
+                outPath = "precip_"+hemi+".png"
+            else:
+                outPath = "remix_"+hemi+".png"
 
         # Skip this file if it already exists and we're not supposed to overwrite
         if not do_overwrite and os.path.exists(outPath) and do_vid:
@@ -226,7 +237,13 @@ def makePlot(i, remixFile, nStp, args, varDict):
         )
 
         # Initialize the remix object based on the current hemisphere.
-        ion.init_vars(h)
+        if precip:
+            ion.init_vars(h,sliced='precip')
+        elif do_MNDF or do_GTYPE or nPP > 0:
+            # amtype/gtype/npsp (needed by these overlays) are only loaded with 'all'
+            ion.init_vars(h,sliced='all')
+        else:
+            ion.init_vars(h,sliced='pot')
 
         # Create the plot layout for the current hemisphere.
         gs = gridspec.GridSpec(
@@ -235,15 +252,24 @@ def makePlot(i, remixFile, nStp, args, varDict):
 
         # Create the individual plots for the current hemisphere.
         axs = [None]*6
-        axs[0] = ion.plot('current', gs=gs[0, 0])
-        axs[1] = ion.plot('sigmap', gs=gs[0, 1])
-        axs[2] = ion.plot('sigmah', gs=gs[0, 2])
-        if do_nflux:
-            axs[3] = ion.plot('flux', gs=gs[1, 0],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
+        if precip:
+            axs[0] = ion.plot('Spar', gs=gs[0, 0])
+            axs[1] = ion.plot('Beflux', gs=gs[0, 1])
+            axs[2] = ion.plot('Ceflux', gs=gs[0, 2])
+            axs[3] = ion.plot('Cusp', gs=gs[1, 0])
+            axs[4] = ion.plot('Benergy', gs=gs[1, 1])
+            axs[5] = ion.plot('Cenergy', gs=gs[1, 2])
+
         else:
-            axs[3] = ion.plot('joule', gs=gs[1, 0])
-        axs[4] = ion.plot('energy', gs=gs[1, 1],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
-        axs[5] = ion.plot('eflux', gs=gs[1, 2],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
+            axs[0] = ion.plot('current', gs=gs[0, 0])
+            axs[1] = ion.plot('sigmap', gs=gs[0, 1])
+            axs[2] = ion.plot('sigmah', gs=gs[0, 2])
+            if do_nflux:
+                axs[3] = ion.plot('flux', gs=gs[1, 0],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
+            else:
+                axs[3] = ion.plot('joule', gs=gs[1, 0])
+            axs[4] = ion.plot('energy', gs=gs[1, 1],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
+            axs[5] = ion.plot('eflux', gs=gs[1, 2],doGTYPE=do_GTYPE,nPP=nPP,doMNDF=do_MNDF)
 
         # If requested, plot the magnetic footprints for the specified
         # spacecraft.
@@ -299,9 +325,20 @@ def makePlot(i, remixFile, nStp, args, varDict):
             fig.text(0.1,0.95,f"branch/commit: {branch}/{githash}", fontsize=6)
 
         # Save to file
-        kv.savePic(outPath, dpiQ=300)
+        kv.savePic(outPath)
 
-        #plt.close(fig)
+        # Release this hemisphere's lazily-loaded Step datasets (e.g.
+        # 'Pedersen conductance NORTH') now that its plots are saved, so
+        # they don't stay resident in memory while the other hemisphere
+        # is read and plotted. Grid coordinates ('X','Y','R','THETA') are
+        # kept since ion.plot() needs them again for the next hemisphere.
+        ion.ion.clear_cache()
+
+    plt.close(fig)
+    return 1
+
+def makePlot_wrapper(args_tuple):
+    return makePlot(*args_tuple)
 
 def main():
     """Plot remix data, either a single time step or as a movie"""
@@ -415,13 +452,55 @@ def main():
                 'outDir': outDir
             }
             # Make list of parallel arguments
-            ag = ((i,remixFile,nStp, args, varDict) for i, nStp in enumerate(sIds) )
-            # Check we're not exceeding cpu_count on computer
-            ncpus = min(int(ncpus),cpu_count(logical=False))
-            print('Doing multithreading on ',ncpus,' threads')
-            # Do parallel job
-            with Pool(processes=ncpus) as pl:
-                pl.starmap(makePlot,ag)
+
+            ag = [(i, remixFile, nStp, args, varDict) for i, nStp in enumerate(sIds)]
+            # Cap at 2x this job's CPU affinity mask (the real allocation
+            # on whatever node it landed on -- see allocated_cpu_count's
+            # docstring). Empirically profiled (via raijupic.py) on a real
+            # 5640-frame run: 2x was mildly faster than 1x (8.20 vs 7.69
+            # it/s) and 4x showed no further benefit (7.79 it/s), so 2x is
+            # kept for a little headroom rather than pushing higher. The
+            # memory-based cap is disabled for now -- re-enable
+            # (uncomment) if this causes OOM/hangs.
+            ncpus = min(int(ncpus), allocated_cpu_count() * 2)
+            # ncpus = estimate_safe_ncpus(ncpus, remixFile)
+            print('Doing multithreading on', ncpus, 'threads')
+            with Pool(processes=ncpus, maxtasksperchild=1) as pool:
+                try:
+                    for f in tqdm.tqdm(imap_unordered_with_timeout(pool, makePlot_wrapper, ag), total=len(ag)):
+                        f  # No need for f.result(), just iterate to trigger exceptions
+                except KeyboardInterrupt:
+                    print("Interrupted by user. Terminating worker pool...")
+                    pool.terminate()
+                    pool.join()
+                    return
+                except multiprocessing.TimeoutError:
+                    print(
+                        "A worker did not return a result in time -- it was likely "
+                        "killed (e.g. out of memory) partway through a frame. Try "
+                        "again with a lower -ncpus. Terminating worker pool..."
+                    )
+                    pool.terminate()
+                    pool.join()
+                    raise
+                except RuntimeError as e:
+                    # Python 3.12 can raise this while unwinding
+                    # multiprocessing iterator state during Ctrl-C.
+                    if str(e) == 'release unlocked lock':
+                        print("Interrupted during pool shutdown. Worker pool terminated.")
+                        pool.terminate()
+                        pool.join()
+                        return
+                    print(f"Runtime error in worker process: {e}")
+                    pool.terminate()
+                    pool.join()
+                    raise
+                except Exception as e:
+                    print(f"Error in worker process: {e}")
+                    pool.terminate()
+                    pool.join()
+                    raise  # Optionally re-raise to stop the script
+
             print("Done making all the images. Go to mixVid folder")
 
 if __name__ == "__main__":
